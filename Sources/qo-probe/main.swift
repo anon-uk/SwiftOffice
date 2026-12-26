@@ -18,6 +18,19 @@ FontCatalog.cache = env["QO_FONT_CACHE"].map { URL(fileURLWithPath: $0) }
 FontCatalog.bundled = env["QO_FONTS"].map { URL(fileURLWithPath: $0) }
 FontCatalog.useOffice = env["QO_NO_OFFICE"] == nil // to see documents as on a Mac without Microsoft Office
 let out = env["QO_OUT"].map { URL(fileURLWithPath: $0) }
+func samePixels(_ a: IOSurface, _ b: IOSurface) -> Bool {
+    guard a.width == b.width, a.height == b.height else { return false }
+    let left = unsafeBitCast(a, to: IOSurfaceRef.self), right = unsafeBitCast(b, to: IOSurfaceRef.self)
+    guard IOSurfaceLock(left, .readOnly, nil) == 0 else { return false }
+    defer { IOSurfaceUnlock(left, .readOnly, nil) }
+    guard IOSurfaceLock(right, .readOnly, nil) == 0 else { return false }
+    defer { IOSurfaceUnlock(right, .readOnly, nil) }
+    let aBase = IOSurfaceGetBaseAddress(left), bBase = IOSurfaceGetBaseAddress(right)
+    let aRow = IOSurfaceGetBytesPerRow(left), bRow = IOSurfaceGetBytesPerRow(right)
+    return (0..<a.height).allSatisfy { y in
+        memcmp(aBase.advanced(by: y * aRow), bBase.advanced(by: y * bRow), a.width * 4) == 0
+    }
+}
 func ms(_ f: () throws -> Void) rethrows -> Int {
     let t = DispatchTime.now().uptimeNanoseconds
     try f()
@@ -109,6 +122,18 @@ for a in args {
                     print("  \(valid ? "ok" : "FAILED") IOSurface parity, \(different) different rows, \(nonWhite) nonwhite pixels")
                     if !valid { failed = true }
                     if scene.render(gpu, box: CGRect(x: 0, y: 0, width: 0, height: 10)) != nil { print("  FAILED invalid surface size"); failed = true }
+                    let crop = CGRect(x: box.width * 0.12, y: box.height * 0.12, width: box.width * 0.6, height: box.height * 0.6)
+                    let transparent = PageScene(list, gpu: gpu, atlas: atlas, resources: res, scale: scale, paper: false)
+                    guard let priorCrop = transparent.render(gpu, box: crop),
+                          let command = gpu.queue.makeCommandBuffer(),
+                          let newFull = scene.encodeSurface(box: box, on: command),
+                          let newCrop = transparent.encodeSurface(box: crop, on: command) else {
+                        print("  FAILED batched IOSurface preparation"); failed = true; continue
+                    }
+                    command.commit(); command.waitUntilCompleted()
+                    let parity = command.status == .completed && samePixels(surface, newFull) && samePixels(priorCrop, newCrop)
+                    print("  \(parity ? "ok" : "FAILED") batched IOSurface parity (full and cropped)")
+                    if !parity { failed = true }
                 }
                 print("  page \(i + 1): \(Int(list.width))x\(Int(list.height)) mm, \(list.ops.count) values; record \(t) ms, GPU build \(build) ms, GPU draw \(draw) ms")
                 if let out {

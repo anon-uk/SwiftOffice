@@ -99,14 +99,50 @@ final class Stage: NSView {
 
     // MARK: getting a slide ready
     private lazy var atlas = Graphics.gpu?.makeAtlas()
+    private func gpuScene(_ list: DisplayList, _ scale: CGFloat, clear: Bool) -> PageScene? {
+        guard let gpu = Graphics.gpu else { return nil }
+        if atlas?.full == true { atlas = gpu.makeAtlas() }
+        guard let atlas else { return nil }
+        return PageScene(list, gpu: gpu, atlas: atlas, resources: editor.resources, scale: scale, paper: !clear)
+    }
+    private func refreshResources() {
+        editor.resources.images = editor.host.images
+        editor.resources.fontBlobs = editor.host.fontBlobs
+    }
     /// Draw into an immutable IOSurface for Core Animation, with a CG fallback.
     private func picture(_ list: DisplayList, _ scale: CGFloat, _ box: CGRect?, clear: Bool) -> Any? {
-        editor.resources.images = editor.host.images; editor.resources.fontBlobs = editor.host.fontBlobs
-        if let g = Graphics.gpu, let a = atlas {
-            if a.full { atlas = g.makeAtlas() }
-            if let s = Self.note("draw", { PageScene(list, gpu: g, atlas: atlas!, resources: editor.resources, scale: scale, paper: !clear).render(g, box: box ?? CGRect(x: 0, y: 0, width: list.width, height: list.height), into: nil) }) { return s }
-        }
+        refreshResources()
+        if let gpu = Graphics.gpu,
+           let s = Self.note("draw", {
+               gpuScene(list, scale, clear: clear)?.render(gpu, box: box ?? CGRect(x: 0, y: 0, width: list.width, height: list.height))
+           }) { return s }
         return CGPageCanvas.snapshot(list, editor.resources, scale: scale, box: box, clear: clear)
+    }
+
+    private struct Drawing {
+        let layer: CALayer, list: DisplayList, box: CGRect?, clear: Bool
+        var renderBox: CGRect { box ?? CGRect(x: 0, y: 0, width: list.width, height: list.height) }
+    }
+    /// Independent images used to submit one command buffer and synchronously wait
+    /// for *each* object. Submit small groups instead, and publish only after the
+    /// GPU is done. Limit retained scenes/resources for extremely dense decks.
+    private func pictures(_ drawings: [Drawing], _ scale: CGFloat) {
+        refreshResources()
+        func fallback(_ d: Drawing) {
+            d.layer.contents = CGPageCanvas.snapshot(d.list, editor.resources, scale: scale, box: d.box, clear: d.clear)
+        }
+        guard !drawings.isEmpty else { return }
+        guard let command = Graphics.gpu?.queue.makeCommandBuffer() else { drawings.forEach(fallback); return }
+        var pending: [(Drawing, IOSurface)] = []
+        for d in drawings {
+            if let surface = Self.note("draw encode", {
+                gpuScene(d.list, scale, clear: d.clear)?.encodeSurface(box: d.renderBox, on: command)
+            }) { pending.append((d, surface)) } else { fallback(d) }
+        }
+        guard !pending.isEmpty else { return }
+        Self.note("draw wait") { command.commit(); command.waitUntilCompleted() }
+        if command.status == .completed { pending.forEach { $0.0.layer.contents = $0.1 } }
+        else { pending.forEach { fallback($0.0) } }
     }
     private func build(_ i: Int) -> Page? {
         guard editor.pages.indices.contains(i), let j = try? Self.note("begin", { try editor.host.call("__qoShowBegin", i).toString() }), let b = try? JSONDecoder().decode(Begin.self, from: Data(j.utf8)) else { return nil }
@@ -115,19 +151,29 @@ final class Stage: NSView {
         quiet {
             host.frame = frame; p.root.frame = CGRect(origin: .zero, size: frame.size); p.root.contentsScale = backing; p.root.masksToBounds = true
             guard b.animated else { p.root.contents = (try? Self.note("page", { try editor.host.printPage(i) })).flatMap { picture($0, scale, nil, clear: false) }; return }
-            p.root.contents = (try? Self.note("behind", { try DisplayList(editor.host.call("__qoShowBehind")) })).flatMap { picture($0, scale, nil, clear: false) }
+            var drawings: [Drawing] = []
+            func enqueue(_ drawing: Drawing) {
+                drawings.append(drawing)
+                if drawings.count == 16 { pictures(drawings, scale); drawings.removeAll(keepingCapacity: true) }
+            }
+            if let list = try? Self.note("behind", { try DisplayList(editor.host.call("__qoShowBehind")) }) {
+                enqueue(Drawing(layer: p.root, list: list, box: nil, clear: false))
+            }
             for (n, q) in b.layers.enumerated() {
                 let c = Piece(), whole = CGRect(origin: .zero, size: size)
                 // Room around the object for its outline and shadow.
                 c.box = q[2] <= 0 && q[3] <= 0 ? whole : CGRect(x: q[0], y: q[1], width: q[2], height: q[3]).insetBy(dx: -8, dy: -8).intersection(whole.insetBy(dx: -size.width, dy: -size.height))
                 c.move.anchorPoint = .zero; c.move.frame = p.root.bounds; c.image.anchorPoint = .zero
                 c.at = up(c.box, r, size.height); c.image.frame = c.at; c.image.contentsScale = backing
-                draw(c, n, scale); c.move.addSublayer(c.image); p.root.addSublayer(c.move); p.pieces.append(c)
+                if let list = layerDrawing(n) { enqueue(Drawing(layer: c.image, list: list, box: c.box, clear: true)) }
+                c.move.addSublayer(c.image); p.root.addSublayer(c.move); p.pieces.append(c)
             }
+            pictures(drawings, scale)
         }
         return p
     }
-    private func draw(_ c: Piece, _ n: Int, _ scale: CGFloat) { c.image.contents = (try? Self.note("layers", { try DisplayList(editor.host.call("__qoShowLayer", n)) })).flatMap { picture($0, scale, c.box, clear: true) } }
+    private func layerDrawing(_ n: Int) -> DisplayList? { try? Self.note("layers", { try DisplayList(editor.host.call("__qoShowLayer", n)) }) }
+    private func draw(_ c: Piece, _ n: Int, _ scale: CGFloat) { c.image.contents = layerDrawing(n).flatMap { picture($0, scale, c.box, clear: true) } }
     /// Slide millimetres run downward; layers run upward.
     private func up(_ r: CGRect, _ k: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: r.minX * k, y: (height - r.maxY) * k, width: r.width * k, height: r.height * k) }
 

@@ -31,6 +31,19 @@ if let i = CommandLine.arguments.firstIndex(of: "--assistant"), CommandLine.argu
     }
     exit(0)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--stage-profile"), CommandLine.arguments.count > i + 1 {
+    Prefs.register(); app.setActivationPolicy(.accessory); setvbuf(stdout, nil, _IONBF, 0)
+    do { exit(try StageProfile.run(URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1) } catch { print("FAILED profile:", error); exit(1) }
+}
+if let i = CommandLine.arguments.firstIndex(of: "--stage-live-profile"), CommandLine.arguments.count > i + 1 {
+    Prefs.register(); app.setActivationPolicy(.accessory); setvbuf(stdout, nil, _IONBF, 0)
+    do {
+        let ok = try MainActor.assumeIsolated {
+            try StageLiveProfile.run(URL(fileURLWithPath: CommandLine.arguments[i + 1]), capture: CommandLine.arguments.contains("--capture-frames"))
+        }
+        exit(ok ? 0 : 1)
+    } catch { print("FAILED live profile:", error); exit(1) }
+}
 if let i = CommandLine.arguments.firstIndex(of: "--stage-regression"), CommandLine.arguments.count > i + 1 {
     Prefs.register(); app.setActivationPolicy(.accessory); setvbuf(stdout, nil, _IONBF, 0)
     do { exit(try StageRegression.run(URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1) } catch { print("FAILED", error); exit(1) }

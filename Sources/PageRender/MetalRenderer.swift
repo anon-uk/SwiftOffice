@@ -436,13 +436,24 @@ public final class PageScene: PageCanvas {
     }
     /// Draws the part `box` (millimetres) of the page into memory the screen can show, on the graphics chip. Clear where nothing is drawn.
     public func render(_ gpu: GPU, box: CGRect, into given: IOSurface? = nil) -> IOSurface? {
+        guard let command = gpu.queue.makeCommandBuffer(), let surface = encodeSurface(box: box, into: given, on: command) else { return nil }
+        command.commit(); command.waitUntilCompleted()
+        return command.status == .completed ? surface : nil
+    }
+
+    /// Append an independent surface render to a command buffer from this GPU.
+    /// Do not display/read the surface until that buffer completes successfully.
+    public func encodeSurface(box: CGRect, into given: IOSurface? = nil, on command: MTLCommandBuffer) -> IOSurface? {
         let width = (box.width * scale).rounded(), height = (box.height * scale).rounded()
         guard width.isFinite, height.isFinite, width > 0, height > 0, width <= 16384, height <= 16384 else { return nil }
         let w = Int(width), h = Int(height)
         guard let s = (given.flatMap { $0.width == w && $0.height == h ? $0 : nil }) ?? Self.surface(w, h) else { return nil }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: GPU.format, width: s.width, height: s.height, mipmapped: false); d.usage = [.renderTarget, .shaderRead]
-        guard let t = gpu.device.makeTexture(descriptor: d, iosurface: unsafeBitCast(s, to: IOSurfaceRef.self), plane: 0), let cb = gpu.queue.makeCommandBuffer(), let e = cb.makeRenderCommandEncoder(descriptor: Self.pass(gpu, into: t, clear: MTLClearColor())) else { return nil }
-        let full = CGRect(origin: .zero, size: CGSize(width: s.width, height: s.height)); encode(e, origin: CGPoint(x: -box.minX * scale, y: -box.minY * scale), viewport: full.size, unbound: true); e.endEncoding(); cb.commit(); cb.waitUntilCompleted(); return cb.status == .completed ? s : nil
+        guard let t = gpu.device.makeTexture(descriptor: d, iosurface: unsafeBitCast(s, to: IOSurfaceRef.self), plane: 0),
+              let e = command.makeRenderCommandEncoder(descriptor: Self.pass(gpu, into: t, clear: MTLClearColor())) else { return nil }
+        encode(e, origin: CGPoint(x: -box.minX * scale, y: -box.minY * scale), viewport: CGSize(width: s.width, height: s.height), unbound: true)
+        e.endEncoding()
+        return s
     }
 
     /// Draws the page off screen, for tests and thumbnails.

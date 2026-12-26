@@ -13,3 +13,29 @@ After building the engine and converter using the README instructions:
 The initial offscreen checks on the M4 Mac rendered two sample slide surfaces pixel-identically to the existing Metal snapshot path and exercised transitions 1, 2, 3, 9, 20, 24 and 37 plus Fly In, Wipe, Spin and Font Color. The tests assert that the sampled frames are nonblank and change at the expected moments; they do not certify all animation effects, precise PowerPoint visual parity, or a particular live frame rate. A pre-existing spreadsheet Remove Duplicates assertion is outside this slideshow change.
 
 Remaining work: measure actual display frame pacing on representative complex decks, reduce per-frame CPU display-list generation and synchronous GPU work during Morph/repaint effects, and verify the masked/video fallback and all effect variants.
+
+## Profiling animations and transitions
+
+On a Mac with a **separate debug** app bundle, run
+`Scripts/profile-slides.sh "/path/to/SwiftOffice Test.app"`. It first checks
+rendered frames, then generates a temporary synthetic deck from the committed
+fixture and profiles the real Stage. Setup and frame work report counts, median,
+95th percentile and worst wall-clock time. The runner propagates test failures
+and does not open a visible window or require screen recording. Fixed-time
+offscreen samples do not measure delivered frames, display FPS or visual parity
+with Microsoft PowerPoint.
+
+Slide entry now submits groups of up to 16 background/layer surfaces per Metal
+command buffer, rather than waiting for the GPU after each surface.
+Surfaces are published only after successful completion. Cropping, layer order
+and the Core Graphics fallback are unchanged. The surface probe also compares a
+combined full and cropped render pixel-for-pixel with separate submissions.
+
+For an opt-in live test, append `--live` to measure actual display-link callback
+timing in a small synthetic test window. Append `--capture` instead to additionally
+measure the intervals between changed samples captured from **only that window**.
+Capture requires existing screen recording permission; the program does not
+request it, does not read the desktop or other windows' pixels, and does not
+save screenshots. Run these modes only when you are ready for a test window
+to appear. Captured sample gaps can also reflect capture throttling, unchanged
+pixels or occlusion; do not infer a dropped-display-frame count from them.
