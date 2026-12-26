@@ -24,6 +24,7 @@ Scripts/dmg.sh               # dist/SwiftOffice-<version>.dmg
 ```
 Scripts/test-commands.sh                 # every command, on each kind of file, with undo
 Scripts/test-writing.sh                  # autocorrect
+Scripts/test-fonts.sh                    # actual font availability, fallback and save/reopen
 Scripts/checks.sh                        # passwords, sounds, video, layouts and labels, in a debug build
 Scripts/libreoffice.sh out files         # a second opinion on saved files, if LibreOffice is installed
 python3 Tests/compat/test_patches.py     # file compatibility fixes

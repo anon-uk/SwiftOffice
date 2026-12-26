@@ -10,4 +10,6 @@ SwiftOffice is free software under the **GNU Affero General Public License, vers
 
 Also included: Boost (Boost Software License), the Carlito and Caladea fonts (SIL Open Font License), and the libraries listed in the two "third-party" files in `Contents/Resources/Licenses`.
 
+SwiftOffice does not distribute Microsoft Office fonts. It can use fonts from a locally installed copy of Office when that setting is enabled, and offers only genuinely available font families. Existing documents retain their requested font names; missing fonts are rendered using aliases (including the bundled, openly licensed Carlito and Caladea), which may differ in appearance and some layout metrics.
+
 SwiftOffice is not connected with Microsoft. Word, Excel and PowerPoint are Microsoft's trademarks.

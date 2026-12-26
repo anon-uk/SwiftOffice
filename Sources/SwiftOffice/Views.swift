@@ -11,7 +11,7 @@ final class FindModel: ObservableObject {
     @Published var matchCase = false
     @Published var result = ""
 }
-/// Every font a document can use, Office's included.
+/// Only actual installed/bundled font families, not document-rendering aliases.
 enum Fonts { static let families = FontCatalog.shared.names }
 
 struct CanvasHost: NSViewRepresentable {
@@ -379,7 +379,14 @@ struct ComboBox: NSViewRepresentable {
         let b = NSComboBox(); b.usesDataSource = true; b.dataSource = context.coordinator; b.delegate = context.coordinator; b.completes = true; b.numberOfVisibleItems = 18
         b.target = context.coordinator; b.action = #selector(Coordinator.entered(_:)); b.toolTip = label; b.setAccessibilityLabel(label); b.cell?.sendsActionOnEndEditing = false; return b
     }
-    func updateNSView(_ b: NSComboBox, context: Context) { context.coordinator.parent = self; if b.currentEditor() == nil || b.stringValue.isEmpty, b.stringValue != value { b.stringValue = value } }
+    func updateNSView(_ b: NSComboBox, context: Context) {
+        context.coordinator.parent = self
+        if b.currentEditor() == nil || b.stringValue.isEmpty, b.stringValue != value { b.stringValue = value }
+        // The document keeps its original font name; the tooltip explains a missing face.
+        if label == "Font", let substitute = FontCatalog.shared.substitutions[value] {
+            b.toolTip = "\(value) is not installed; rendered using \(substitute)."
+        } else { b.toolTip = label }
+    }
 }
 
 // MARK: bars

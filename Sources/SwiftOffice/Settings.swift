@@ -211,7 +211,7 @@ private struct PageView: View {
             Divider()
             Part("Fonts") {
                 Toggle("Use the fonts of Microsoft Office on this Mac", isOn: $officeFonts).disabled(FontCatalog.office == nil)
-                Text(FontCatalog.office == nil ? "Microsoft Office is not installed. Its fonts are replaced by the closest ones on this Mac." : "Takes effect the next time SwiftOffice opens. When off, the closest fonts on this Mac are used.").font(.callout).foregroundStyle(.secondary)
+                Text(FontCatalog.office == nil ? "Microsoft Office is not installed. Missing fonts are hidden from the font list; existing documents use a substitute without changing the original font name." : "Takes effect the next time SwiftOffice opens. When off, Office-only fonts are hidden and existing documents use substitutes.").font(.callout).foregroundStyle(.secondary)
             }
             Divider()
             Part("Editing Options") {

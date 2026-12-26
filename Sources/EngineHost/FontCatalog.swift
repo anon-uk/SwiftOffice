@@ -29,8 +29,10 @@ public final class FontCatalog {
     public static let office: String? = ["Word", "Excel", "PowerPoint"].map { "/Applications/Microsoft \($0).app/Contents/Resources/DFonts" }.first { FileManager.default.fileExists(atPath: $0) }
     /// Where the list of fonts is kept between launches. Without it every font is opened each time.
     nonisolated(unsafe) public static var cache: URL?
-    /// Font names to offer, including Office's.
-    public var names: [String] { families.keys.filter { !$0.hasPrefix(".") }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending } }
+    /// Rendering aliases are not installed font families. Keep them for opening Office
+    /// files with their original names, but never advertise them in the font picker.
+    public private(set) var substitutions: [String: String] = [:]
+    public var names: [String] { families.keys.filter { !$0.hasPrefix(".") && substitutions[$0] == nil }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending } }
 
     public static let shared = FontCatalog()
     /// The glyph and how wide it is beside the usual one, for a digit in another style: OpenType's onum, lnum, pnum and tnum. Nil when the font has none.
@@ -49,7 +51,7 @@ public final class FontCatalog {
 
     /// The installed fonts plus the ones a document carries. Installed fonts win, as in Word.
     init(_ base: FontCatalog, _ embedded: EmbeddedFonts, in folder: URL) {
-        files = base.files; families = base.families.mapValues { $0.map { f in f.map { Face(file: $0.file, index: $0.index, score: 0, descriptor: nil) } } }
+        files = base.files; substitutions = base.substitutions; families = base.families.mapValues { $0.map { f in f.map { Face(file: $0.file, index: $0.index, score: 0, descriptor: nil) } } }
         let taken = Set(base.families.keys)
         for f in embedded.fonts where !taken.contains(f.family) {
             let path = folder.appendingPathComponent(f.file).path
@@ -103,32 +105,36 @@ public final class FontCatalog {
                 }
             }
         }
-        for (name, first) in Self.standIns where families[name] == nil {
-            var other = first
-            while families[other] == nil, let next = Self.standIns[other] { other = next }
-            families[name] = families[other]
+        // Resolve chains against real families only, independent of dictionary traversal
+        // order (e.g. Calibri Light -> Calibri -> Carlito). Guard against alias cycles.
+        let installed = Set(families.keys)
+        for (name, first) in Self.standIns where !installed.contains(name) {
+            var other = first, seen: Set<String> = [name]
+            while !installed.contains(other), seen.insert(other).inserted, let next = Self.standIns[other] { other = next }
+            guard installed.contains(other), let faces = families[other] else { continue }
+            substitutions[name] = other; families[name] = faces
         }
         finish(); keep()
     }
 
     // MARK: kept list
-    private struct Kept: Codable { var stamp: String, files: [String], families: [String: [[Double]]], selection: String }
+    private struct Kept: Codable { var stamp: String, files: [String], families: [String: [[Double]]], selection: String, substitutions: [String: String] }
     /// Changes whenever a font folder does, so a new font is noticed.
     private static var stamp: String {
         let fm = FileManager.default
         func date(_ p: String) -> Double { ((try? fm.attributesOfItem(atPath: p))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0 }
         let dirs = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts", NSHomeDirectory() + "/Library/Fonts"] + [bundled?.path, useOffice ? office : nil].compactMap { $0 }
-        return "5 " + ProcessInfo.processInfo.operatingSystemVersionString + dirs.map { " \($0) \(date($0)) \((try? fm.contentsOfDirectory(atPath: $0).count) ?? 0)" }.joined()
+        return "6 " + ProcessInfo.processInfo.operatingSystemVersionString + dirs.map { " \($0) \(date($0)) \((try? fm.contentsOfDirectory(atPath: $0).count) ?? 0)" }.joined()
     }
     private func restore() -> Bool {
         guard let u = Self.cache, let d = try? Data(contentsOf: u), let k = try? PropertyListDecoder().decode(Kept.self, from: d), k.stamp == Self.stamp else { return false }
-        files = k.files; selection = k.selection
+        files = k.files; selection = k.selection; substitutions = k.substitutions
         families = k.families.mapValues { $0.map { $0.count == 2 ? Face(file: Int($0[0]), index: Int($0[1]), score: 0, descriptor: nil) : nil } }
         infos = Self.table(families); return true
     }
     private func keep() {
         guard let u = Self.cache else { return }
-        let k = Kept(stamp: Self.stamp, files: files, families: families.mapValues { $0.map { f in f.map { [Double($0.file), Double($0.index)] } ?? [] } }, selection: selection)
+        let k = Kept(stamp: Self.stamp, files: files, families: families.mapValues { $0.map { f in f.map { [Double($0.file), Double($0.index)] } ?? [] } }, selection: selection, substitutions: substitutions)
         let e = PropertyListEncoder(); e.outputFormat = .binary
         try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true); try? e.encode(k).write(to: u, options: .atomic)
     }

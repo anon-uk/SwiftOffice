@@ -24,6 +24,19 @@ func ms(_ f: () throws -> Void) rethrows -> Int {
     return Int((DispatchTime.now().uptimeNanoseconds - t) / 1_000_000)
 }
 var failed = false
+if env["QO_FONT_CATALOG_TEST"] != nil {
+    let catalog = FontCatalog.shared, offered = Set(catalog.names)
+    let aliases = catalog.substitutions
+    let hidden = aliases.keys.allSatisfy { !offered.contains($0) }
+    let actual = aliases.values.allSatisfy { offered.contains($0) }
+    let substitutes = offered.contains("Carlito") && offered.contains("Caladea")
+    func pair(_ requested: String, _ fallback: String) -> Bool {
+        offered.contains(requested) ? aliases[requested] == nil : aliases[requested] == fallback
+    }
+    let correct = hidden && actual && substitutes && pair("Calibri", "Carlito") && pair("Cambria", "Caladea")
+    print("\(correct ? "ok" : "FAILED") font picker: \(offered.count) real families; \(aliases.count) hidden aliases; Calibri -> \(aliases["Calibri"] ?? "installed"), Cambria -> \(aliases["Cambria"] ?? "installed")")
+    if !correct { failed = true }
+}
 for a in args {
     let boots = ["boot-word": DocumentKind.document, "boot-cell": .spreadsheet, "boot-slide": .presentation]
     guard let kind = boots[a] ?? DocumentKind(pathExtension: (a as NSString).pathExtension) else {
