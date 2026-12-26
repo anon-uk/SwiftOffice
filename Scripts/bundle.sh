@@ -30,6 +30,8 @@ rm -rf "$APP"; mkdir -p "$C"/{MacOS,Helpers,Resources/{Engine,Templates,Licenses
 SDKVER=$(plutil -extract Version raw "${SDKROOT:-$(xcrun --show-sdk-path)}/SDKSettings.plist")
 vtool -set-build-version macos 14.0 "$SDKVER" -replace -output "$C/MacOS/SwiftOffice" .build/app/$CONF/SwiftOffice 2>/dev/null
 chmod +x "$C/MacOS/SwiftOffice"; cp .build/converter/qo-convert "$C/Helpers/swiftoffice-convert"; cp .build/app/$CONF/swiftoffice-mcp "$C/Helpers/"
+# The linker leaves the paths of the build folder, and with them the name of whoever built it, in the programs.
+[[ $CONF == release ]] && strip -S -x "$C/MacOS/SwiftOffice" "$C/Helpers/swiftoffice-mcp" 2>/dev/null
 cp Sources/EngineHost/Resources/*.js "$C/Resources/Engine/"
 cp -R Sources/SwiftOffice/Resources/Fonts "$C/Resources/Fonts"; mv "$C"/Resources/Fonts/*.txt "$C/Resources/Licenses/"
 python3 Scripts/make-templates.py "$C/Resources/Templates"
