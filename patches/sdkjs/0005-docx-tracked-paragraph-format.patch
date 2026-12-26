@@ -1,0 +1,19 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+Tracked changes of paragraph formatting (w:pPrChange) were read but never written: the copy made for
+saving left them out. Every save accepted them silently.
+
+diff --git a/word/Editor/Paragraph.js b/word/Editor/Paragraph.js
+index 75b1ac2..10fc947 100644
+--- a/word/Editor/Paragraph.js
++++ b/word/Editor/Paragraph.js
+@@ -11440,7 +11440,7 @@ Paragraph.prototype.getCompiledPrFromStyle = function()
+ };
+ Paragraph.prototype.GetParaPrForWrite = function(paraPr)
+ {
+-	paraPr = paraPr.Copy();
++	paraPr = paraPr.Copy(true); // SwiftOffice 2026-12-25: true keeps the tracked change (pPrChange), which every save dropped.
+ 	if (!this.Parent)
+ 		return paraPr;
+ 

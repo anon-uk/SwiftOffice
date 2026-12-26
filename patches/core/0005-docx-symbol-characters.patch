@@ -1,0 +1,77 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Base: ed63e94
+
+1. A w:sym element with a normal Unicode character was changed into another character, because every
+code was cut to 12 bits (2713, a check mark, became 0713). Only the symbol font codes F000-F0FF are
+converted now. 2. Text after a symbol in the same run was written in the symbol font, so it turned
+into pictograms.
+
+diff --git a/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp b/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
+index 581d209a..0ee8b71d 100644
+--- a/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
++++ b/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
+@@ -4854,6 +4854,13 @@ void BinaryDocumentTableWriter::WriteHyperlinkContent(std::wstring& sLink, OOX::
+ 		WriteParagraphContent(pHyperlink->m_arrItems, true);
+ 	m_oBcw.WriteItemWithLengthEnd(nCurPos);
+ }
++// SwiftOffice 2026-12-25: only F000-F0FF are codes of a symbol font. The mask 0x0FFF used before turned real
++// Unicode characters into others (check mark 2713 into 0713).
++static wchar_t SymbolCharacter(const OOX::Logic::CSym& oSym)
++{
++	const int nChar = oSym.m_oChar.IsInit() ? oSym.m_oChar->GetValue() : L' ';
++	return (wchar_t)(nChar >= 0xF000 && nChar <= 0xF0FF ? nChar & 0x00FF : nChar);
++}
+ void BinaryDocumentTableWriter::WriteRun(OOX::Logic::CRun* pRun, bool bHyperlink, bool bMathRun)
+ {
+ 	int nCurPos			= 0;
+@@ -5382,7 +5389,7 @@ void BinaryDocumentTableWriter::WriteMathRunContent(OOX::Logic::CMRun* pMRun)
+ 			case OOX::et_w_sym:
+ 			{
+ 				OOX::Logic::CSym* oSym = static_cast<OOX::Logic::CSym*>(item);
+-				wchar_t ch = 0x0FFF & oSym->m_oChar->GetValue();
++				wchar_t ch = SymbolCharacter(*oSym); // SwiftOffice 2026-12-25
+ 				std::wstring sText(&ch, 1);
+ 				WriteText(sText, c_oSerRunType::run);  // todooo determine what to write c_oSerRunType::run or c_oSerRunType::delText - 66333
+ 				
+@@ -6715,6 +6722,12 @@ void BinaryDocumentTableWriter::WritePreparedRun(OOX::Logic::CRun *pRun, bool bH
+ 
+ 	int							nCurPos		= 0;
+ 	OOX::Logic::CRunProperty*	oCur_rPr	= pRun->m_oRunProperty;
++	// SwiftOffice 2026-12-25: the font of a symbol is set in the run's own properties. Put the run's fonts back at the
++	// end, or the text after the symbol is written in the symbol font too.
++	auto oRunFonts = OOX::Logic::CRunProperty().m_oRFonts;
++	bool bSymbolFont = false;
++	if (NULL != oCur_rPr)
++		oRunFonts = oCur_rPr->m_oRFonts;
+ 
+ //If first element is symbol, need to set font in its settings
+ 	if (start != pRun->m_arrItems.end() && OOX::et_w_sym == (*start)->getType())
+@@ -6723,6 +6736,7 @@ void BinaryDocumentTableWriter::WritePreparedRun(OOX::Logic::CRun *pRun, bool bH
+ 		if (oSym->m_oFont.IsInit())
+ 		{
+ 			const std::wstring& sFont = oSym->m_oFont.get();
++			bSymbolFont = true; // SwiftOffice 2026-12-25
+ 			if (NULL == oCur_rPr)
+ 				oCur_rPr = new OOX::Logic::CRunProperty();
+ 
+@@ -6749,6 +6763,11 @@ void BinaryDocumentTableWriter::WritePreparedRun(OOX::Logic::CRun *pRun, bool bH
+ 	nCurPos = m_oBcw.WriteItemStart(c_oSerRunType::Content);
+ 		WriteRunContent( start, end, bHyperlink);
+ 	m_oBcw.WriteItemWithLengthEnd(nCurPos);
++	// SwiftOffice 2026-12-25: see above.
++	if (NULL == pRun->m_oRunProperty)
++		delete oCur_rPr;
++	else if (bSymbolFont)
++		pRun->m_oRunProperty->m_oRFonts = oRunFonts;
+ }
+ void BinaryDocumentTableWriter::WriteRunContent(std::vector<OOX::WritingElement*>::iterator &start, std::vector<OOX::WritingElement*>::iterator &end, bool bHyperlink)
+ {
+@@ -6845,7 +6864,7 @@ void BinaryDocumentTableWriter::WriteRunContent(std::vector<OOX::WritingElement*
+ 		case OOX::et_w_sym:
+ 			{
+ 				OOX::Logic::CSym* oSym = static_cast<OOX::Logic::CSym*>(item);
+-				wchar_t ch = 0x0FFF & oSym->m_oChar->GetValue();
++				wchar_t ch = SymbolCharacter(*oSym); // SwiftOffice 2026-12-25
+ 				std::wstring sText(&ch, 1);
+ 				WriteText(sText, c_oSerRunType::run);  // todooo determine what to write c_oSerRunType::run or c_oSerRunType::delText - 66333
+ 				break;

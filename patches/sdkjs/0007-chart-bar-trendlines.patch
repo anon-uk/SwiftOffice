@@ -1,0 +1,26 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+Exponential and polynomial trendlines of bar and column charts were thrown away on open, in all
+three editors, so a save deleted them. They are kept now. They are not drawn: the engine only draws
+the other kinds on bars.
+
+diff --git a/common/SerializeChart.js b/common/SerializeChart.js
+index 72cb89f..6ee1f8f 100644
+--- a/common/SerializeChart.js
++++ b/common/SerializeChart.js
+@@ -11609,11 +11609,9 @@ BinaryChartReader.prototype.ReadCT_BarSer = function (type, length, val) {
+         res = this.bcr.Read1(length, function (t, l) {
+             return oThis.ReadCT_Trendline(t, l, oNewVal);
+         });
+-		let tlType = oNewVal.trendlineType;
+-		let isAllowedType = (tlType !== TRENDLINE_TYPE_EXP && tlType !== TRENDLINE_TYPE_POLY)
+-		if (isAllowedType) {
+-			val.addTrendline(oNewVal);
+-		}
++		// SwiftOffice 2026-12-25: exponential and polynomial trendlines of bar charts were thrown away here, so a save
++		// deleted them. Excel allows them on clustered bars and columns. The editor keeps them but does not draw them on bars.
++		val.addTrendline(oNewVal);
+     }
+     else if (c_oserct_barserERRBARS === type) {
+         var oNewVal = new AscFormat.CErrBars();

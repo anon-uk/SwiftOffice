@@ -1,0 +1,64 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Base: ed63e94
+
+Cell values were saved with 15 significant digits, so a double did not survive open and save
+(0.1+0.2 became 0.3; the largest double became a value that does not fit in a double). Numbers are
+now saved with the shortest digits that read back as the same double, using the Dragonbox code in
+the Boost that core already needs. Also used for cached values of external links.
+
+diff --git a/OOXML/XlsxFormat/Common.cpp b/OOXML/XlsxFormat/Common.cpp
+index c22bc97f..627dacf8 100644
+--- a/OOXML/XlsxFormat/Common.cpp
++++ b/OOXML/XlsxFormat/Common.cpp
+@@ -44,6 +44,8 @@ char* gcvt(double x, int n, char* b)
+ 
+ #include "CommonInclude.h"
+ #include "Common.h"
++#include <cmath>
++#include <boost/charconv/detail/dragonbox/dragonbox.hpp>
+ 
+ #ifndef _gcvt
+ #include "stdlib.h"
+@@ -56,13 +58,33 @@ char* gcvt(double x, int n, char* b)
+ 
+ std::wstring OOX::Spreadsheet::SpreadsheetCommon::WriteDouble(double dVal)
+ {
+-	//according to http://www.open-std.org/jtc1/sc22/wg21/docs/papers/2006/n2005.pdf
+-	//DBL_MAX = 15 digits, DBL_MAXDIG10 = 17 digits.
+-	char buffer[_CVTBUFSIZE];
+-	_gcvt( dVal, DBL_MAX, buffer );
+-    std::string sRes(buffer);
+-    int nLength = sRes.length();
+-	if(nLength > 0 && '.' == sRes[nLength - 1])
+-        sRes = sRes.substr(0, nLength - 1);
+-    return std::wstring(sRes.begin(), sRes.end());
++	// SwiftOffice 2026-12-25: 15 digits lose the end of a double (0.1+0.2 became 0.3, and DBL_MAX no longer fitted).
++	// Write the shortest digits that read back as the same number, in the layout of printf's %g.
++	wchar_t buffer[40];
++	if (dVal > -1e9 && dVal < 1e9 && dVal == (double)(int)dVal)
++		return std::to_wstring((int)dVal);
++	if (!std::isfinite(dVal))
++	{
++		swprintf(buffer, 40, L"%g", dVal);
++		return buffer;
++	}
++	const auto oDecimal = boost::charconv::detail::to_decimal(dVal);
++	const std::wstring sDigits = std::to_wstring((unsigned long long)oDecimal.significand);
++	const int nLength = (int)sDigits.length(), nExp = (int)oDecimal.exponent + nLength - 1;
++	std::wstring sRes = oDecimal.is_negative ? L"-" : L"";
++	if (nExp < -5 || nExp >= 17)
++	{
++		sRes += sDigits[0];
++		if (nLength > 1)
++			sRes += L'.' + sDigits.substr(1);
++		swprintf(buffer, 40, L"e%c%02d", nExp < 0 ? L'-' : L'+', nExp < 0 ? -nExp : nExp);
++		sRes += buffer;
++	}
++	else if (nExp < 0)
++		sRes += L"0." + std::wstring(-nExp - 1, L'0') + sDigits;
++	else if (nExp + 1 >= nLength)
++		sRes += sDigits + std::wstring(nExp + 1 - nLength, L'0');
++	else
++		sRes += sDigits.substr(0, nExp + 1) + L'.' + sDigits.substr(nExp + 1);
++	return sRes;
+ }

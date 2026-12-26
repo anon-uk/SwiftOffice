@@ -1,0 +1,156 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+Slide sections were skipped on open, so a save removed them all. Each slide now remembers its
+section and the list is written back. Slides that are new or were moved out of their section join
+the section of the slide before them, because sections must be ranges in slide order. Needs
+patches/core/0003-pptx-section-slide-ids.
+
+diff --git a/common/Drawings/Format/Format.js b/common/Drawings/Format/Format.js
+index 0784338..9adbb32 100644
+--- a/common/Drawings/Format/Format.js
++++ b/common/Drawings/Format/Format.js
+@@ -16147,6 +16147,91 @@
+ 			}
+ 			return oSldSize;
+ 		};
++		// SwiftOffice 2026-12-25: sections were skipped on open, so a save removed them all. The editor cannot edit
++		// sections; each slide remembers the section it was in, and getSections makes a valid list when saving.
++		CPres.prototype.readSections = function (s) {
++			let sections = [];
++			let readRecord = function (onAttribute, onChild) {
++				let end = s.cur + s.GetULong() + 4;
++				if (onAttribute) {
++					s.Skip2(1); // start attributes
++					for (let at = s.GetUChar(); at !== g_nodeAttributeEnd; at = s.GetUChar())
++						onAttribute(at, s.GetString2());
++				}
++				while (onChild && s.cur < end) {
++					if (0 !== s.GetUChar()) {
++						s.SkipRecord();
++						continue;
++					}
++					s.Skip2(4); // len
++					for (let count = s.GetULong(); count > 0; --count) {
++						s.Skip2(1);
++						onChild();
++					}
++				}
++				s.Seek2(end);
++			};
++			readRecord(null, function () {
++				let section = {id: "", name: "", slides: []};
++				sections.push(section);
++				readRecord(function (at, value) {
++					if (0 === at)
++						section.id = value;
++					else if (1 === at)
++						section.name = value;
++				}, function () {
++					readRecord(function (at, value) {
++						if (0 === at)
++							section.slides.push(parseInt(value) - 256);
++					});
++				});
++			});
++			return sections;
++		};
++		CPres.prototype.bindSections = function (slides) {
++			this.sections && this.sections.forEach(function (section) {
++				section.slides.forEach(function (index) {
++					if (slides[index])
++						slides[index].qoSection = section;
++				});
++			});
++		};
++		// Sections with the current slide indexes. Sections must be ranges in slide order, so slides that are new or
++		// were moved away from their section take the section of the slide before them.
++		CPres.prototype.getSections = function (slides) {
++			let sections = this.sections;
++			if (!sections || !sections.length)
++				return [];
++			let own = slides.map(function (slide) {
++				return sections.indexOf(slide.qoSection);
++			});
++			// The longest run of slides that are still in section order keeps its sections.
++			let best = [], prev = [], last = -1;
++			for (let i = 0; i < own.length; ++i) {
++				best[i] = own[i] < 0 ? 0 : 1;
++				prev[i] = -1;
++				for (let j = 0; own[i] >= 0 && j < i; ++j) {
++					if (own[j] >= 0 && own[j] <= own[i] && best[j] + 1 > best[i]) {
++						best[i] = best[j] + 1;
++						prev[i] = j;
++					}
++				}
++				if (own[i] >= 0 && (last < 0 || best[i] > best[last]))
++					last = i;
++			}
++			let keep = {};
++			for (; last >= 0; last = prev[last])
++				keep[last] = true;
++			let result = sections.map(function (section) {
++				return {id: section.id, name: section.name, slides: []};
++			});
++			for (let i = 0, current = 0; i < own.length; ++i) {
++				if (keep[i])
++					current = own[i];
++				result[current].slides.push(i);
++			}
++			return result;
++		};
+ 		CPres.prototype.fromStream = function (s, reader) {
+ 			var _type = s.GetUChar();
+ 			var _len = s.GetULong();
+@@ -16323,6 +16408,10 @@
+ 						s.Seek2(_end_rec2);
+ 						break;
+ 					}
++					case 7: {
++						this.sections = this.readSections(s);
++						break;
++					}
+ 					case 8: {
+ 						oPresentattion.Api.vbaProject = new AscCommon.VbaProject();
+ 						oPresentattion.Api.vbaProject.fromStream(s);
+diff --git a/common/Shapes/Serialize.js b/common/Shapes/Serialize.js
+index 15610c8..8aa58f1 100644
+--- a/common/Shapes/Serialize.js
++++ b/common/Shapes/Serialize.js
+@@ -505,6 +505,7 @@ function BinaryPPTYLoader()
+                 {
+                     this.presentation.insertSlide(i, this.ReadSlide(i)) ;
+                 }
++                this.presentation.pres && this.presentation.pres.bindSections && this.presentation.pres.bindSections(this.presentation.Slides); // SwiftOffice 2026-12-25
+                 if(this.Api)
+                 {
+                     this.Api.bNoSendComments = bOldVal;
+diff --git a/common/Shapes/SerializeWriter.js b/common/Shapes/SerializeWriter.js
+index c64b865..e333c30 100644
+--- a/common/Shapes/SerializeWriter.js
++++ b/common/Shapes/SerializeWriter.js
+@@ -1254,6 +1254,24 @@ function CBinaryFileWriter()
+                 this.EndRecord();
+             }
+         }
++        // SwiftOffice 2026-12-25: write the sections back, see CPres.readSections.
++        var _sections = !this.IsUseFullUrl && pres.getSections ? pres.getSections(presentation.Slides) : [];
++        if (_sections.length > 0)
++        {
++            this.StartRecord(7);
++            this.WriteRecordArray(0, 0, _sections, function(section){
++                oThis.WriteUChar(g_nodeAttributeStart);
++                oThis._WriteString2(0, section.id);
++                oThis._WriteString2(1, section.name);
++                oThis.WriteUChar(g_nodeAttributeEnd);
++                oThis.WriteRecordArray(0, 0, section.slides, function(index){
++                    oThis.WriteUChar(g_nodeAttributeStart);
++                    oThis._WriteString2(0, "" + (256 + index)); // PPTXWriter.cpp numbers the slides like this
++                    oThis.WriteUChar(g_nodeAttributeEnd);
++                });
++            });
++            this.EndRecord();
++        }
+         this.WriteRecord4(8, presentation.Api.vbaProject);
+ 
+ 		var macros = presentation.Api.macros.GetData();

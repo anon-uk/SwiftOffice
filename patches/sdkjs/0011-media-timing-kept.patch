@@ -1,0 +1,32 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Adding or changing an animation dropped the video and audio nodes of a slide, so clips lost their volume, looping and narration mark.
+Test: Scripts/checks.sh: adding an animation keeps how the video plays.
+
+diff --git a/slide/Editor/Format/Timing.js b/slide/Editor/Format/Timing.js
+index c500f39..a6a795c 100644
+--- a/slide/Editor/Format/Timing.js
++++ b/slide/Editor/Format/Timing.js
+@@ -2682,6 +2682,13 @@
+         var nSeq;
+         var oCont1;//containers by depth
+         var aAddedEffects = [];
++        // SwiftOffice 2026-12-25: video and audio nodes stay when the effects are rebuilt.
++        var oOldRoot = this.getTimingRootNode();
++        var aMediaNodes = !oOldRoot ? [] : oOldRoot.getChildrenTimeNodes().filter(function (oNode) {
++            return oNode.isVideo() || oNode.isAudio();
++        }).map(function (oNode) {
++            return oNode.createDuplicate();
++        });
+         this.createTimingRoot();
+         var oTmRoot = this.getTimingRootNode();
+         if (oTmRoot) {
+@@ -2717,6 +2724,9 @@
+                 }
+             }
+         }
++        for (var nMedia = 0; nMedia < aMediaNodes.length; ++nMedia) {
++            this.getTimingRootNode().pushToChildTnLst(aMediaNodes[nMedia]);
++        }
+         this.updateNodesIDs();
+         return aAddedEffects;
+     };

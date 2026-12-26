@@ -1,0 +1,340 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Base: ed63e94
+
+All text inside w:customXml (paragraphs, runs, table rows and cells) and w:ruby (phonetic guides)
+was dropped when a document was opened, and lost on save. customXml tags are now removed and their
+content kept, as Word 2010 and later do. A phonetic guide becomes the EQ field Word uses for it in
+.doc files, with the base text as the visible result.
+
+diff --git a/OOXML/DocxFormat/BodyPart.h b/OOXML/DocxFormat/BodyPart.h
+new file mode 100644
+index 00000000..6aaf16c1
+--- /dev/null
++++ b/OOXML/DocxFormat/BodyPart.h
+@@ -0,0 +1,221 @@
++/*
++ * SwiftOffice addition, 2026-12-25, to ONLYOFFICE core by Ascensio System SIA.
++ * Licensed under the GNU Affero General Public License v3, like the files that use it.
++ *
++ * Opens a Word part that holds text (document, header, footer, notes, comments). The readers of paragraphs, tables
++ * and runs do not know two elements and used to drop them with all the text in them:
++ *   w:customXml  the tags are removed and the content stays, which is what Word 2010 and later do;
++ *   w:ruby       (phonetic guide) becomes the EQ field that Word itself uses for it in .doc files, with the base text
++ *                as the result, so Word still shows the guide and the editor shows and keeps the base text.
++ * Files without these elements are read exactly as before.
++ */
++#pragma once
++
++#include "../../DesktopEditor/common/File.h"
++#include "../../DesktopEditor/xml/include/xmlutils.h"
++#include <algorithm>
++#include <cstdlib>
++#include <string>
++
++namespace OOX
++{
++	namespace BodyPart
++	{
++		// The end of the tag that starts at nPos (after its '>'), or npos. A '>' may stand in an attribute value.
++		inline size_t TagEnd(const std::string& s, size_t nPos)
++		{
++			char cQuote = 0;
++			for (; nPos < s.length(); ++nPos)
++			{
++				if (cQuote)
++				{
++					if (s[nPos] == cQuote)
++						cQuote = 0;
++				}
++				else if (s[nPos] == '"' || s[nPos] == '\'')
++					cQuote = s[nPos];
++				else if (s[nPos] == '>')
++					return nPos + 1;
++			}
++			return std::string::npos;
++		}
++		inline bool IsTag(const std::string& s, size_t nPos, const std::string& sName)
++		{
++			if (s.compare(nPos, sName.length(), sName) != 0 || nPos + sName.length() >= s.length())
++				return false;
++			const char c = s[nPos + sName.length()];
++			return c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\r' || c == '\n';
++		}
++		inline size_t FindTag(const std::string& s, const std::string& sName, size_t nPos)
++		{
++			while ((nPos = s.find(sName, nPos)) != std::string::npos && !IsTag(s, nPos, sName))
++				++nPos;
++			return nPos;
++		}
++		// The end of the element that starts at nPos, counting elements of the same name inside it.
++		inline size_t ElementEnd(const std::string& s, size_t nPos, const std::string& sName)
++		{
++			int nDepth = 0;
++			while (nPos != std::string::npos)
++			{
++				const size_t nEnd = TagEnd(s, nPos);
++				if (nEnd == std::string::npos)
++					return nEnd;
++				if (s[nPos + 1] == '/')
++					--nDepth;
++				else if (s[nEnd - 2] != '/')
++					++nDepth;
++				if (nDepth == 0)
++					return nEnd;
++				const size_t nOpen = FindTag(s, "<" + sName, nEnd), nClose = FindTag(s, "</" + sName, nEnd);
++				nPos = (std::min)(nOpen, nClose);
++			}
++			return nPos;
++		}
++		inline std::string RemoveCustomXml(const std::string& s)
++		{
++			std::string sRes;
++			size_t nDone = 0;
++			for (size_t nPos = s.find('<'); nPos != std::string::npos; nPos = s.find('<', nPos + 1))
++			{
++				size_t nEnd = std::string::npos;
++				if (IsTag(s, nPos, "<w:customXmlPr"))
++					nEnd = ElementEnd(s, nPos, "w:customXmlPr");
++				else if (IsTag(s, nPos, "<w:customXml") || IsTag(s, nPos, "</w:customXml"))
++					nEnd = TagEnd(s, nPos);
++				if (nEnd == std::string::npos)
++					continue;
++				sRes.append(s, nDone, nPos - nDone);
++				nDone = nEnd;
++				nPos = nEnd - 1;
++			}
++			return sRes.append(s, nDone, std::string::npos);
++		}
++		// The content of the first element sName in s.
++		inline std::string Inner(const std::string& s, const std::string& sName)
++		{
++			const size_t nPos = FindTag(s, "<" + sName, 0);
++			const size_t nEnd = nPos == std::string::npos ? nPos : ElementEnd(s, nPos, sName);
++			if (nEnd == std::string::npos || s[nEnd - 2] == '/')
++				return "";
++			const size_t nStart = TagEnd(s, nPos), nClose = s.rfind("</", nEnd - 1);
++			return s.substr(nStart, nClose - nStart);
++		}
++		inline std::string Value(const std::string& s, const std::string& sName, const std::string& sDefault)
++		{
++			const size_t nPos = FindTag(s, "<" + sName, 0);
++			if (nPos == std::string::npos)
++				return sDefault;
++			const std::string sTag = s.substr(nPos, TagEnd(s, nPos) - nPos);
++			const size_t nVal = sTag.find("w:val=\"");
++			return nVal == std::string::npos ? sDefault : sTag.substr(nVal + 7, sTag.find('"', nVal + 7) - nVal - 7);
++		}
++		// Runs of text as runs of field code. In EQ fields a backslash goes before \ ( ) , and ;
++		inline std::string ToFieldCode(const std::string& sRuns)
++		{
++			std::string sRes;
++			size_t nDone = 0;
++			for (size_t nPos = sRuns.find("<w:"); nPos != std::string::npos; nPos = sRuns.find("<w:", nPos + 1))
++			{
++				const bool bDeleted = IsTag(sRuns, nPos, "<w:delText");
++				if (!bDeleted && !IsTag(sRuns, nPos, "<w:t"))
++					continue;
++				const size_t nText = TagEnd(sRuns, nPos);
++				if (nText == std::string::npos || sRuns[nText - 2] == '/')
++					continue;
++				const size_t nClose = sRuns.find("</", nText);
++				const size_t nEnd = nClose == std::string::npos ? nClose : TagEnd(sRuns, nClose);
++				if (nEnd == std::string::npos)
++					break;
++				const std::string sName = bDeleted ? "w:delInstrText" : "w:instrText";
++				sRes.append(sRuns, nDone, nPos - nDone).append("<" + sName + " xml:space=\"preserve\">");
++				for (size_t i = nText; i < nClose; ++i)
++				{
++					const size_t nSemicolon = sRuns[i] == '&' ? sRuns.find(';', i) : std::string::npos;
++					if (nSemicolon != std::string::npos && nSemicolon < nClose)   // an entity such as &amp;
++					{
++						sRes.append(sRuns, i, nSemicolon + 1 - i);
++						i = nSemicolon;
++						continue;
++					}
++					if (std::string("\\(),;").find(sRuns[i]) != std::string::npos)
++						sRes += '\\';
++					sRes += sRuns[i];
++				}
++				sRes += "</" + sName + ">";
++				nDone = nEnd;
++				nPos = nEnd - 1;
++			}
++			return sRes.append(sRuns, nDone, std::string::npos);
++		}
++		inline std::string ReplaceRuby(const std::string& s)
++		{
++			std::string sRes, sRun;   // sRun: the start of the run that is open at nDone, or empty
++			size_t nDone = 0;
++			for (size_t nPos = FindTag(s, "<w:ruby", 0); nPos != std::string::npos; nPos = FindTag(s, "<w:ruby", (std::max)(nDone, nPos + 1)))
++			{
++				const size_t nEnd = ElementEnd(s, nPos, "w:ruby");
++				if (nEnd == std::string::npos)
++					break;
++				// The run that holds it is closed before the field and opened again after it.
++				size_t nRun = s.rfind("<w:r", nPos - 1);
++				while (nRun != std::string::npos && nRun > nDone && !IsTag(s, nRun, "<w:r"))
++					nRun = s.rfind("<w:r", nRun - 1);
++				if (nRun != std::string::npos && nRun >= nDone && IsTag(s, nRun, "<w:r"))
++				{
++					if (s.find("</w:r>", nRun) < nPos)
++						continue;
++					sRun = s.substr(nRun, TagEnd(s, nRun) - nRun);
++					const size_t nPr = s.find_first_not_of(" \t\r\n", nRun + sRun.length());
++					if (IsTag(s, nPr, "<w:rPr"))
++					{
++						const size_t nPrEnd = ElementEnd(s, nPr, "w:rPr");
++						if (nPrEnd != std::string::npos && nPrEnd <= nPos)
++							sRun += s.substr(nPr, nPrEnd - nPr);
++					}
++				}
++				else if (sRun.empty() || s.find("</w:r>", nDone) < nPos)
++					continue;
++
++				const std::string sRuby = s.substr(nPos, nEnd - nPos), sRubyPr = Inner(sRuby, "w:rubyPr");
++				const std::string sTop = Inner(sRuby, "w:rt"), sBase = Inner(sRuby, "w:rubyBase");
++				const std::string sAlign = Value(sRubyPr, "w:rubyAlign", "center"), sText = sRuby.find("<w:delText") == std::string::npos ? "w:instrText" : "w:delInstrText";
++				const char* arAlign[] = {"center", "distributeLetter", "distributeSpace", "left", "right"};
++				const char* arCode[] = {"\\ac", "\\ad", "\\ad", "\\al", "\\ar"};
++				size_t nAlign = 0;
++				for (size_t i = 0; i < 5; ++i)
++				{
++					if (sAlign == arAlign[i])
++						nAlign = i;
++				}
++				const int nSize = (std::max)(1, atoi(Value(sRubyPr, "w:hps", "10").c_str())), nRaise = (std::max)(0, atoi(Value(sRubyPr, "w:hpsRaise", "18").c_str()) / 2);
++				auto fCode = [&](const std::string& sCode) { return "<" + sText + " xml:space=\"preserve\">" + sCode + "</" + sText + ">"; };
++				auto fChar = [&](const char* sType) { return std::string("<w:fldChar w:fldCharType=\"") + sType + "\"/>"; };
++				// As few runs as possible: the editor needs a few milliseconds for each field.
++				const std::string sNew = "</w:r>" + sRun + fChar("begin") +
++					fCode(" EQ \\* jc" + std::to_string(nAlign) + " \\* hps" + std::to_string(nSize) + " \\o" + arCode[nAlign] + "(\\s\\up " + std::to_string(nRaise) + "(") + "</w:r>" +
++					ToFieldCode(sTop) + sRun + fCode("),") + "</w:r>" + ToFieldCode(sBase) + sRun + fCode(")") + fChar("separate") + "</w:r>" + sBase + sRun + fChar("end");
++				sRes.append(s, nDone, nPos - nDone).append(sNew);
++				nDone = nEnd;
++			}
++			return sRes.append(s, nDone, std::string::npos);
++		}
++		inline bool Open(XmlUtils::CXmlLiteReader& oReader, const std::wstring& sPath)
++		{
++			std::string sXml;
++			if (NSFile::CFileBinary::ReadAllTextUtf8A(sPath, sXml))
++			{
++				const bool bCustomXml = FindTag(sXml, "<w:customXml", 0) != std::string::npos, bRuby = FindTag(sXml, "<w:ruby", 0) != std::string::npos;
++				if (bCustomXml || bRuby)
++				{
++					if (bCustomXml)
++						sXml = RemoveCustomXml(sXml);
++					if (bRuby)
++						sXml = ReplaceRuby(sXml);
++					return oReader.FromStringA(sXml);
++				}
++			}
++			return oReader.FromFile(sPath);
++		}
++	}
++}
+diff --git a/OOXML/DocxFormat/Comments.cpp b/OOXML/DocxFormat/Comments.cpp
+index 11c29dba..8957f989 100644
+--- a/OOXML/DocxFormat/Comments.cpp
++++ b/OOXML/DocxFormat/Comments.cpp
+@@ -33,6 +33,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ #include "Comments.h"
++#include "BodyPart.h" // SwiftOffice 2026-12-25
+ 
+ #include "Math/oMathPara.h"
+ #include "Math/OMath.h"
+@@ -346,7 +347,7 @@ namespace OOX
+ 
+ 		XmlUtils::CXmlLiteReader oReader;
+ 
+-		if ( !oReader.FromFile( oFilePath.GetPath() ) )
++		if ( !BodyPart::Open(oReader, oFilePath.GetPath()) ) // SwiftOffice 2026-12-25: keeps the text in customXml and ruby
+ 			return;
+ 
+ 		if ( !oReader.ReadNextNode() )
+diff --git a/OOXML/DocxFormat/Document.cpp b/OOXML/DocxFormat/Document.cpp
+index 1c0263df..50fef9ab 100644
+--- a/OOXML/DocxFormat/Document.cpp
++++ b/OOXML/DocxFormat/Document.cpp
+@@ -35,6 +35,7 @@
+ #pragma once
+ 
+ #include "Document.h"
++#include "BodyPart.h" // SwiftOffice 2026-12-25
+ #include "Math/oMathPara.h"
+ 
+ #include "Logic/Annotations.h"
+@@ -468,7 +469,7 @@ namespace OOX
+ 
+ 		XmlUtils::CXmlLiteReader oReader;
+ 			
+-		if ( !oReader.FromFile( oPath.GetPath() ) )
++		if ( !BodyPart::Open(oReader, oPath.GetPath()) ) // SwiftOffice 2026-12-25: keeps the text in customXml and ruby
+ 			return;
+ 
+ 		if ( !oReader.ReadNextNode() )
+diff --git a/OOXML/DocxFormat/Endnote.cpp b/OOXML/DocxFormat/Endnote.cpp
+index 2bf7d6ef..c70bc1c3 100644
+--- a/OOXML/DocxFormat/Endnote.cpp
++++ b/OOXML/DocxFormat/Endnote.cpp
+@@ -33,6 +33,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only
+  */
+ #include "Docx.h"
++#include "BodyPart.h" // SwiftOffice 2026-12-25
+ #include "Endnote.h"
+ #include "../SystemUtility/File.h"
+ 
+@@ -86,7 +87,7 @@ namespace OOX
+ 
+ 		XmlUtils::CXmlLiteReader oReader;
+ 
+-		if ( !oReader.FromFile( oFilePath.GetPath() ) )
++		if ( !BodyPart::Open(oReader, oFilePath.GetPath()) ) // SwiftOffice 2026-12-25: keeps the text in customXml and ruby
+ 			return;
+ 
+ 		if ( !oReader.ReadNextNode() )
+diff --git a/OOXML/DocxFormat/Footnote.cpp b/OOXML/DocxFormat/Footnote.cpp
+index 76696266..80c71942 100644
+--- a/OOXML/DocxFormat/Footnote.cpp
++++ b/OOXML/DocxFormat/Footnote.cpp
+@@ -34,6 +34,7 @@
+  */
+ 
+ #include "Footnote.h"
++#include "BodyPart.h" // SwiftOffice 2026-12-25
+ #include "Document.h"
+ 
+ namespace OOX
+@@ -86,7 +87,7 @@ namespace OOX
+ 
+ 		XmlUtils::CXmlLiteReader oReader;
+ 
+-		if ( !oReader.FromFile( oFilePath.GetPath() ) )
++		if ( !BodyPart::Open(oReader, oFilePath.GetPath()) ) // SwiftOffice 2026-12-25: keeps the text in customXml and ruby
+ 			return;
+ 
+ 		if ( !oReader.ReadNextNode() )
+diff --git a/OOXML/DocxFormat/HeaderFooter.cpp b/OOXML/DocxFormat/HeaderFooter.cpp
+index 3afcbc06..edf6659c 100644
+--- a/OOXML/DocxFormat/HeaderFooter.cpp
++++ b/OOXML/DocxFormat/HeaderFooter.cpp
+@@ -34,6 +34,7 @@
+  */
+ 
+ #include "HeaderFooter.h"
++#include "BodyPart.h" // SwiftOffice 2026-12-25
+ 
+ #include "Logic/Annotations.h"
+ #include "Logic/Paragraph.h"
+@@ -81,7 +82,7 @@ namespace OOX
+ 
+ 		XmlUtils::CXmlLiteReader oReader;
+ 
+-		if ( !oReader.FromFile( oFilePath.GetPath() ) )
++		if ( !BodyPart::Open(oReader, oFilePath.GetPath()) ) // SwiftOffice 2026-12-25: keeps the text in customXml and ruby
+ 			return;
+ 
+ 		if ( !oReader.ReadNextNode() )

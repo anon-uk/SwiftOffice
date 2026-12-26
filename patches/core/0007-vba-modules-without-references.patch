@@ -1,0 +1,18 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+A Visual Basic project without library references showed no modules, because reading its information ran over them.
+Test: Tests/compat/vba.py makes such a file; Scripts/checks.sh lists its macros.
+
+diff --git a/MsBinaryFile/Common/Vba/Records.cpp b/MsBinaryFile/Common/Vba/Records.cpp
+index b611e90..73dbdac 100644
+--- a/MsBinaryFile/Common/Vba/Records.cpp
++++ b/MsBinaryFile/Common/Vba/Records.cpp
+@@ -878,7 +878,8 @@ namespace VBA
+ 			_UINT16 Id;
+ 			*stream >> Id;
+ 
+-			if (Id == 0x0016)
++			// SwiftOffice 2026-12-25: a project without references goes straight to its modules.
++			if (Id == 0x0016 || Id == rt_PROJECTMODULES)
+ 			{//next union
+ 				stream->RollBack(2);
+ 				break;

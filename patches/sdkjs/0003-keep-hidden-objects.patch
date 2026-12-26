@@ -1,0 +1,157 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+Hidden shapes, pictures, connectors, tables, charts and groups (PowerPoint: Selection Pane eye) were
+discarded while opening a slide or a group, so saving deleted them for good. They are now kept, not
+drawn, and not selectable by click.
+
+diff --git a/common/Drawings/Format/GraphicObjectBase.js b/common/Drawings/Format/GraphicObjectBase.js
+index ddb7021..1cea72f 100644
+--- a/common/Drawings/Format/GraphicObjectBase.js
++++ b/common/Drawings/Format/GraphicObjectBase.js
+@@ -1053,7 +1053,8 @@
+ 		return this.getNoResize() === false;
+ 	};
+ 	CGraphicObjectBase.prototype.canSelect = function () {
+-		return this.getNoSelect() === false;
++		// SwiftOffice 2026-12-25: hidden objects are kept in the document, so they must not take clicks.
++		return this.getNoSelect() === false && !AscCommon.IsHiddenObj(this);
+ 	};
+ 	CGraphicObjectBase.prototype.canResize = function () {
+ 		if (!this.canEdit()) {
+diff --git a/common/Drawings/Format/GroupShape.js b/common/Drawings/Format/GroupShape.js
+index c68e186..16bbfc1 100644
+--- a/common/Drawings/Format/GroupShape.js
++++ b/common/Drawings/Format/GroupShape.js
+@@ -486,8 +486,11 @@
+ 				graphics.SaveGrState();
+ 				graphics.AddClipRect(oClipRect.x, oClipRect.y, oClipRect.w, oClipRect.h);
+ 			}
+-			for (var i = 0; i < this.spTree.length; ++i)
+-				this.spTree[i].draw(graphics);
++			for (var i = 0; i < this.spTree.length; ++i) {
++				// SwiftOffice 2026-12-25: hidden objects are now kept in groups.
++				if (!AscCommon.IsHiddenObj(this.spTree[i]))
++					this.spTree[i].draw(graphics);
++			}
+ 
+ 
+ 			this.drawLocks(this.transform, graphics);
+diff --git a/common/Shapes/Serialize.js b/common/Shapes/Serialize.js
+index 15610c8..8aa58f1 100644
+--- a/common/Shapes/Serialize.js
++++ b/common/Shapes/Serialize.js
+@@ -6920,7 +6921,7 @@ function BinaryPPTYLoader()
+                             case 1:
+                             {
+                                 _object = this.ReadShape();
+-                                if (!IsHiddenObj(_object) && _object.spPr && _object.spPr.xfrm)
++                                if (_object.spPr && _object.spPr.xfrm) // SwiftOffice 2026-12-25
+                                 {
+                                     shape.addToSpTree(shape.spTree.length,_object);
+                                     shape.spTree[shape.spTree.length-1].setGroup(shape);
+@@ -6933,7 +6934,7 @@ function BinaryPPTYLoader()
+                             case 8:
+                             {
+                                 _object = this.ReadPic(_type);
+-                                if (!IsHiddenObj(_object) && _object.spPr && _object.spPr.xfrm)
++                                if (_object.spPr && _object.spPr.xfrm) // SwiftOffice 2026-12-25
+                                 {
+                                     shape.addToSpTree(shape.spTree.length,_object);
+                                     shape.spTree[shape.spTree.length-1].setGroup(shape);
+@@ -6943,7 +6944,7 @@ function BinaryPPTYLoader()
+                             case 3:
+                             {
+                                 _object = this.ReadCxn();
+-                                if (!IsHiddenObj(_object) && _object.spPr && _object.spPr.xfrm)
++                                if (_object.spPr && _object.spPr.xfrm) // SwiftOffice 2026-12-25
+                                 {
+                                     shape.addToSpTree(shape.spTree.length,_object);
+                                     shape.spTree[shape.spTree.length-1].setGroup(shape);
+@@ -6953,7 +6954,7 @@ function BinaryPPTYLoader()
+                             case 4:
+                             {
+                                 _object = this.ReadGroupShape();
+-                                if (!IsHiddenObj(_object) && _object.spPr && _object.spPr.xfrm && _object.spTree.length > 0)
++                                if (_object.spPr && _object.spPr.xfrm && _object.spTree.length > 0) // SwiftOffice 2026-12-25
+                                 {
+                                     shape.addToSpTree(shape.spTree.length,_object);
+                                     shape.spTree[shape.spTree.length-1].setGroup(shape);
+@@ -7010,22 +7011,13 @@ function BinaryPPTYLoader()
+     {
+         let s = this.stream;
+ 
+-        let bIsNoSlideSpTree = this.IsNoSlideSpTree();
+         let _type = s.GetUChar();
+         let _object;
+         switch (_type)
+         {
+             case 1:
+             {
+-                _object = this.ReadShape();
+-                if (!IsHiddenObj(_object) || bIsNoSlideSpTree)
+-                {
+-                    _object.setParent2(this.TempMainObject);
+-                }
+-                else
+-                {
+-                    _object = null;
+-                }
++                _object = this.ReadShape(); // SwiftOffice 2026-12-25: hidden objects are kept, see below
+                 break;
+             }
+             case 6:
+@@ -7068,14 +7060,9 @@ function BinaryPPTYLoader()
+         }
+         if(_object)
+         {
+-            if (!IsHiddenObj(_object) || bIsNoSlideSpTree)
+-            {
+-                _object.setParent2(this.TempMainObject);
+-            }
+-            else
+-            {
+-                _object = null
+-            }
++            // SwiftOffice 2026-12-25: hidden objects used to be thrown away here and in groups, so a save deleted them.
++            // They are kept, not drawn (Slide.draw, CGroupShape.draw) and not selectable (CGraphicObjectBase.canSelect).
++            _object.setParent2(this.TempMainObject);
+         }
+         let nCurPos = s.cur;
+         let nType = s.GetUChar();
+@@ -11824,7 +11811,7 @@ function BinaryPPTYLoader()
+                                 case 1:
+                                 {
+                                     sp = this.ReadShape();
+-                                    if(!IsHiddenObj(sp) && sp.spPr && sp.spPr.xfrm){
++                                    if(sp.spPr && sp.spPr.xfrm){ // SwiftOffice 2026-12-25
+                                         sp.setGroup(shape);
+                                         shape.addToSpTree(shape.spTree.length, sp);
+                                     }
+@@ -11836,7 +11823,7 @@ function BinaryPPTYLoader()
+                                 case 8:
+                                 {
+                                     sp = this.ReadPic(_type);
+-                                    if(!IsHiddenObj(sp) && sp.spPr && sp.spPr.xfrm){
++                                    if(sp.spPr && sp.spPr.xfrm){ // SwiftOffice 2026-12-25
+                                         sp.setGroup(shape);
+                                         shape.addToSpTree(shape.spTree.length, sp);
+                                     }
+@@ -11845,7 +11832,7 @@ function BinaryPPTYLoader()
+                                 case 3:
+                                 {
+                                     sp = this.ReadCxn();
+-                                    if(!IsHiddenObj(sp) && sp.spPr && sp.spPr.xfrm) {
++                                    if(sp.spPr && sp.spPr.xfrm) { // SwiftOffice 2026-12-25
+                                         sp.setGroup(shape);
+                                         shape.addToSpTree(shape.spTree.length, sp);
+                                     }
+@@ -11854,7 +11841,7 @@ function BinaryPPTYLoader()
+                                 case 4:
+                                 {
+                                     sp = this.ReadGroupShape();
+-                                    if(sp && !IsHiddenObj(sp) && sp.spPr && sp.spPr.xfrm && sp.spTree.length > 0 ) {
++                                    if(sp && sp.spPr && sp.spPr.xfrm && sp.spTree.length > 0 ) { // SwiftOffice 2026-12-25
+                                         sp.setGroup(shape);
+                                         shape.addToSpTree(shape.spTree.length, sp);
+                                     }

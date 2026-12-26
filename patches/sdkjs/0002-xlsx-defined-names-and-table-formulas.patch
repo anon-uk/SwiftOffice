@@ -1,0 +1,127 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+1. A workbook with an autofilter made by Excel was saved with two _xlnm._FilterDatabase names for
+the same sheet. 2. Print titles were saved as Print_Titles without the _xlnm. prefix, so Excel no
+longer repeated the rows and columns. 3. Calculated column formulas of tables were skipped on open
+and lost on save. They are kept as text, and dropped if a name in the table changed or if they refer
+to anything but functions, constants and the table itself.
+
+diff --git a/cell/model/Serialize.js b/cell/model/Serialize.js
+index 572598b..ba4b942 100644
+--- a/cell/model/Serialize.js
++++ b/cell/model/Serialize.js
+@@ -2204,6 +2204,31 @@
+         return text;
+     }
+ 
++    // SwiftOffice 2026-12-25: calculated column formulas are kept as text, so they are written back only
++    // while the names they can refer to are the ones the file had.
++    function getTableNamesKey(table)
++    {
++        return JSON.stringify([table.DisplayName, (table.TableColumns || []).map(function(c) {return c.Name;})]);
++    }
++    // True for formulas made of functions, numbers, text and references to this table only.
++    function isSafeColumnFormula(formula, tableName)
++    {
++        if (!tableName)
++            return false;
++        var rest = formula.replace(/"(?:[^"]|"")*"/g, " 0 ");
++        for (var prev = null; prev !== rest;) {
++            prev = rest;
++            rest = rest.replace(/\[(?:'.|[^\[\]'])*\]/g, "\u0001");
++        }
++        if (/[!#{}]/.test(rest))
++            return false;
++        return (rest.match(/[^\s()+\-*\/^&=<>,;%:"]+\s*\(?/g) || []).every(function(t) {
++            t = t.trim();
++            return "(" === t[t.length - 1] || /^(?:\d+(?:\.\d*)?(?:e\d*)?|\.\d+|@?\u0001|true|false)$/i.test(t)
++                || t.toLowerCase() === tableName.toLowerCase() + "\u0001";
++        });
++    }
++
+     /** @constructor */
+     function BinaryTableWriter(memory, InitSaveManager, isCopyPaste, tableIds)
+     {
+@@ -2266,7 +2291,7 @@
+                     //TODO leaving for now. check if this function call is still necessary
+                     table.syncTotalLabels(ws);
+                 }
+-                this.bs.WriteItem(c_oSer_TablePart.TableColumns, function(){oThis.WriteTableColumns(table.TableColumns);});
++                this.bs.WriteItem(c_oSer_TablePart.TableColumns, function(){oThis.WriteTableColumns(table.TableColumns, table);}); // SwiftOffice 2026-12-25
+ 			}
+             //TableStyleInfo
+             if(null != table.TableStyleInfo)
+@@ -2560,9 +2585,10 @@
+                 this.InitSaveManager.aDxfs.push(sortCondition.dxf);
+             }
+         };
+-        this.WriteTableColumns = function(tableColumns)
++        this.WriteTableColumns = function(tableColumns, table) // SwiftOffice 2026-12-25
+         {
+             var oThis = this;
++            this.qoKeepColumnFormula = !!table && table.qoNamesOnOpen === getTableNamesKey(table) ? table.DisplayName : null;
+             for(var i = 0, length = tableColumns.length; i < length; ++i)
+                 this.bs.WriteItem(c_oSer_TableColumns.TableColumn, function(){oThis.WriteTableColumn(tableColumns[i]);});
+         };
+@@ -2615,7 +2641,7 @@
+                 this.bs.WriteItem(c_oSer_TableColumns.DataDxfId, function(){oThis.memory.WriteLong(oThis.InitSaveManager.aDxfs.length);});
+                 this.InitSaveManager.aDxfs.push(tableColumn.dxf);
+             }
+-            if(null != tableColumn.CalculatedColumnFormula)
++            if(null != tableColumn.CalculatedColumnFormula && isSafeColumnFormula(tableColumn.CalculatedColumnFormula, this.qoKeepColumnFormula)) // SwiftOffice 2026-12-25
+             {
+                 this.memory.WriteByte(c_oSer_TableColumns.CalculatedColumnFormula);
+                 this.memory.WriteString2(tableColumn.CalculatedColumnFormula);
+@@ -8024,6 +8050,7 @@
+                 });
+                 if(null != oNewTable.Ref && null != oNewTable.DisplayName)
+                     this.ws.workbook.dependencyFormulas.addTableName(this.ws, oNewTable, true);
++                oNewTable.qoNamesOnOpen = getTableNamesKey(oNewTable); // SwiftOffice 2026-12-25
+                 aTables.push(oNewTable);
+             }
+             else
+@@ -8442,10 +8469,11 @@
+                 var DxfId = this.stream.GetULongLE();
+                 oTableColumn.dxf = this.initOpenManager.Dxfs[DxfId];
+             }
+-            /*else if ( c_oSer_TableColumns.CalculatedColumnFormula == type )
+-			{
+-				oTableColumn.CalculatedColumnFormula = this.stream.GetString2LE(length);
+-			}*/ else if (c_oSer_TableColumns.QueryTableFieldId === type) {
++            // SwiftOffice 2026-12-25: read again (it was commented out), so the formula survives a save.
++            // WriteTableColumns drops it if the table changed in a way that could make it stale.
++            else if (c_oSer_TableColumns.CalculatedColumnFormula === type) {
++                oTableColumn.CalculatedColumnFormula = this.stream.GetString2LE(length);
++            } else if (c_oSer_TableColumns.QueryTableFieldId === type) {
+                 oTableColumn.queryTableFieldId = this.stream.GetULongLE();
+             } else if (c_oSer_TableColumns.UniqueName === type) {
+                 oTableColumn.uniqueName = this.stream.GetString2LE(length);
+@@ -15885,10 +15913,17 @@
+         var defNameList = this.wb.dependencyFormulas.saveDefName(this.isCopyPaste === false);
+         var filterDefName = "_xlnm._FilterDatabase";
+         var tempMap = {};
+-        var printAreaDefName = "Print_Area";
++        // SwiftOffice 2026-12-25: Print_Titles needs the prefix too, or Excel ignores the repeated rows and columns.
++        var xlnmNames = {"Print_Area": 1, "Print_Titles": 1};
+         var prefix = "_xlnm.";
+ 
+         if(null != defNameList ){
++            // SwiftOffice 2026-12-25: a filter name kept from the file was written a second time for the autofilter below,
++            // and Excel repairs a workbook with two equal names. Keep only the one made from the current autofilter.
++            defNameList = defNameList.filter(function(d) {
++                var sheet = d.Name === filterDefName && null != d.LocalSheetId ? this.wb.aWorksheets[d.LocalSheetId] : null;
++                return !(sheet && sheet.AutoFilter && sheet.AutoFilter.Ref);
++            }, this);
+             for(var i = 0; i < defNameList.length; i++){
+                 if(defNameList[i].Name !== filterDefName) {
+                     //TODO temporary fix. on open, _FilterDatabase may come. protecting against writing two identical named ranges
+@@ -15896,7 +15931,7 @@
+                         tempMap[defNameList[i].LocalSheetId] = 1;
+                     }
+                     //on write add prefix to print area
+-                    if(printAreaDefName === defNameList[i].Name && null != defNameList[i].LocalSheetId && true === defNameList[i].isXLNM) {
++                    if(xlnmNames[defNameList[i].Name] && null != defNameList[i].LocalSheetId && true === defNameList[i].isXLNM) { // SwiftOffice 2026-12-25
+                         defNameList[i].Name = prefix + defNameList[i].Name;
+                     }
+                 }

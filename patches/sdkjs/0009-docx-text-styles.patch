@@ -1,0 +1,699 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Underline styles, character scale, kerning, number forms, emphasis marks and old text effects were lost on saving and not drawn.
+Test: Tests/compat/test_patches.py, sdkjs/0009-docx-text-styles.
+
+diff --git a/common/HistoryCommon.js b/common/HistoryCommon.js
+index 051c04b..517e2c3 100644
+--- a/common/HistoryCommon.js
++++ b/common/HistoryCommon.js
+@@ -2035,6 +2035,7 @@
+ 	window['AscDFH'].historyitem_TextPr_BoldCS                = window['AscDFH'].historyitem_type_TextPr | 35;
+ 	window['AscDFH'].historyitem_TextPr_ItalicCS              = window['AscDFH'].historyitem_type_TextPr | 36;
+ 	window['AscDFH'].historyitem_TextPr_Ligatures             = window['AscDFH'].historyitem_type_TextPr | 37;
++	window['AscDFH'].historyitem_TextPr_Look                  = window['AscDFH'].historyitem_type_TextPr | 38; // SwiftOffice 2026-12-25
+ 	//------------------------------------------------------------------------------------------------------------------
+ 	// Types of changes in ParaDrawing class
+ 	//------------------------------------------------------------------------------------------------------------------
+@@ -2317,6 +2318,7 @@
+ 	window['AscDFH'].historyitem_ParaRun_CS                    = window['AscDFH'].historyitem_type_ParaRun | 53;
+ 	window['AscDFH'].historyitem_ParaRun_RTL                   = window['AscDFH'].historyitem_type_ParaRun | 54;
+ 	window['AscDFH'].historyitem_ParaRun_MathMetaData          = window['AscDFH'].historyitem_type_ParaRun | 55;
++	window['AscDFH'].historyitem_ParaRun_Look                  = window['AscDFH'].historyitem_type_ParaRun | 56; // SwiftOffice 2026-12-25
+ 	
+ 	//------------------------------------------------------------------------------------------------------------------
+ 	// Types of changes in AscCommon.ParaComment class
+diff --git a/word/Editor/Paragraph.js b/word/Editor/Paragraph.js
+index f331942..c779988 100644
+--- a/word/Editor/Paragraph.js
++++ b/word/Editor/Paragraph.js
+@@ -3375,7 +3375,7 @@ Paragraph.prototype.drawRunContentLines = function(CurPage, pGraphics, drawState
+ 			}
+ 
+ 			pGraphics.p_color(Element.r, Element.g, Element.b, 255);
+-			pGraphics.drawHorLine(0, Element.y0, Element.x0, Element.x1, Element.w);
++			AscWord.drawUnderline(pGraphics, Element); // SwiftOffice 2026-12-25
+ 			if (pGraphics.m_bIsTextDrawer)
+ 			{
+ 				pGraphics.addGroundElement(Element);
+@@ -20058,6 +20058,62 @@ CParaPos.prototype.IsValid = function(oParagraph)
+ 
+ 
+ // используется в Internal_Draw_3 и Internal_Draw_5
++/**
++ * SwiftOffice 2026-12-25: draws an underline in its style: double, thick, dotted, dashed or wavy.
++ */
++AscWord.drawUnderline = function(graphics, line)
++{
++	let look = line.Additional2 && line.Additional2.Look, T = Asc.UnderlineType, u = look && undefined !== look.u ? look.u : T.Single, y = line.y0, x0 = line.x0, x1 = line.x1, w = line.w;
++	let dashes = function(list, thick)
++	{
++		let x = x0, i = 0;
++		while (x < x1 - 0.01)
++		{
++			let len = list[i % list.length] * w;
++			if (0 === i % 2)
++				graphics.drawHorLine(0, y, x, Math.min(x1, x + len), w * thick);
++			x += Math.max(len, 0.05);
++			++i;
++		}
++	};
++	let wave = function(top, thick)
++	{
++		let step = w * 2.6, high = w * 1.7, x = x0, up = true, grid = graphics.GetIntegerGrid();
++		if (grid) graphics.SetIntegerGrid(false);
++		graphics.p_width(w * thick * 1000);
++		graphics._s();
++		graphics._m(x, top + high);
++		while (x < x1 - 0.01)
++		{
++			let next = Math.min(x1, x + step);
++			graphics._l(next, up ? top : top + high);
++			up = !up;
++			x  = next;
++		}
++		graphics.ds();
++		graphics._e();
++		if (grid) graphics.SetIntegerGrid(true);
++	};
++	switch (u)
++	{
++		case T.Double:           graphics.drawHorLine(0, y, x0, x1, w * 0.8); graphics.drawHorLine(0, y + w * 2, x0, x1, w * 0.8); break;
++		case T.Thick:            graphics.drawHorLine(0, y, x0, x1, w * 2); break;
++		case T.Dotted:           dashes([1.5, 1.5], 1); break;
++		case T.DottedHeavy:      dashes([2, 2], 2); break;
++		case T.Dash:             dashes([5, 3], 1); break;
++		case T.DashedHeavy:      dashes([5, 3], 2); break;
++		case T.DashLong:         dashes([10, 4], 1); break;
++		case T.DashLongHeavy:    dashes([10, 4], 2); break;
++		case T.DotDash:          dashes([5, 2, 1.5, 2], 1); break;
++		case T.DashDotHeavy:     dashes([5, 2, 2, 2], 2); break;
++		case T.DotDotDash:       dashes([5, 2, 1.5, 2, 1.5, 2], 1); break;
++		case T.DashDotDotHeavy:  dashes([5, 2, 2, 2, 2, 2], 2); break;
++		case T.Wave:             wave(y, 0.9); break;
++		case T.WavyHeavy:        wave(y, 1.8); break;
++		case T.WavyDouble:       wave(y - w * 0.3, 0.7); wave(y + w * 2, 0.7); break;
++		default:                 graphics.drawHorLine(0, y, x0, x1, w);
++	}
++};
+ function CParaDrawingRangeLinesElement(y0, y1, x0, x1, w, r, g, b, a, Additional, Additional2)
+ {
+     this.y0 = y0;
+@@ -20164,6 +20220,10 @@ CParaDrawingRangeLines.prototype =
+ 
+     private_CanUnionElements : function(PrevEl, Element)
+ 	{
++		// SwiftOffice 2026-12-25
++		if (AscWord.lookKey(PrevEl.Additional2 && PrevEl.Additional2.Look) !== AscWord.lookKey(Element.Additional2 && Element.Additional2.Look))
++			return false;
++
+ 		if (Math.abs(PrevEl.y0 - Element.y0) < 0.001
+ 			&& Math.abs(PrevEl.y1 - Element.y1) < 0.001
+ 			&& Math.abs(PrevEl.x1 - Element.x0) < 0.001
+diff --git a/word/Editor/Paragraph/ParaTextPr.js b/word/Editor/Paragraph/ParaTextPr.js
+index 72f3321..6827f86 100644
+--- a/word/Editor/Paragraph/ParaTextPr.js
++++ b/word/Editor/Paragraph/ParaTextPr.js
+@@ -230,6 +230,9 @@ ParaTextPr.prototype.Apply_TextPr = function(TextPr)
+ 
+ 	if (undefined !== TextPr.Ligatures)
+ 		this.SetLigatures(TextPr.Ligatures);
++
++	if (undefined !== TextPr.Look)
++		this.SetLook(null === TextPr.Look ? undefined : AscWord.mergeLook(this.Value.Look, TextPr.Look));
+ };
+ ParaTextPr.prototype.Clear_Style = function()
+ {
+@@ -701,6 +704,15 @@ ParaTextPr.prototype.SetItalicCS = function(isItalic)
+ 	AscCommon.History.Add(oChange);
+ 	oChange.Redo();
+ };
++ParaTextPr.prototype.SetLook = function(look) // SwiftOffice 2026-12-25
++{
++	if (AscWord.lookKey(this.Value.Look) === AscWord.lookKey(look))
++		return;
++
++	let change = new CChangesParaTextPrLook(this, this.Value.Look, look);
++	AscCommon.History.Add(change);
++	change.Redo();
++};
+ ParaTextPr.prototype.SetLigatures = function(nType)
+ {
+ 	if (this.Value.Ligatures === nType)
+diff --git a/word/Editor/Paragraph/ParaTextPrChanges.js b/word/Editor/Paragraph/ParaTextPrChanges.js
+index ff37293..14dca69 100644
+--- a/word/Editor/Paragraph/ParaTextPrChanges.js
++++ b/word/Editor/Paragraph/ParaTextPrChanges.js
+@@ -72,6 +72,7 @@ AscDFH.changesFactory[AscDFH.historyitem_TextPr_RFonts_EastAsia_Theme] = CChange
+ AscDFH.changesFactory[AscDFH.historyitem_TextPr_BoldCS]                = CChangesParaTextPrBoldCS;
+ AscDFH.changesFactory[AscDFH.historyitem_TextPr_ItalicCS]              = CChangesParaTextPrItalicCS;
+ AscDFH.changesFactory[AscDFH.historyitem_TextPr_Ligatures]             = CChangesParaTextPrLigatures;
++AscDFH.changesFactory[AscDFH.historyitem_TextPr_Look]                  = CChangesParaTextPrLook;
+ 
+ //----------------------------------------------------------------------------------------------------------------------
+ // Карта зависимости изменений
+@@ -279,6 +280,10 @@ AscDFH.changesRelationMap[AscDFH.historyitem_TextPr_ItalicCS] = [
+ 	AscDFH.historyitem_TextPr_ItalicCS,
+ 	AscDFH.historyitem_TextPr_Value
+ ];
++AscDFH.changesRelationMap[AscDFH.historyitem_TextPr_Look] = [
++	AscDFH.historyitem_TextPr_Look,
++	AscDFH.historyitem_TextPr_Value
++];
+ AscDFH.changesRelationMap[AscDFH.historyitem_TextPr_Ligatures] = [
+ 	AscDFH.historyitem_TextPr_Ligatures,
+ 	AscDFH.historyitem_TextPr_Value
+@@ -1672,6 +1677,33 @@ CChangesParaTextPrItalicCS.prototype.private_SetValue = function(Value)
+ 	this.Class.Value.ItalicCS = Value;
+ };
+ CChangesParaTextPrItalicCS.prototype.Merge = private_ParaTextPrChangesOnMergeValue;
++/**
++ * SwiftOffice 2026-12-25: a change of CTextPr.Look
++ * @constructor
++ * @extends {AscDFH.CChangesBaseProperty}
++ */
++function CChangesParaTextPrLook(Class, Old, New, Color)
++{
++	AscDFH.CChangesBaseProperty.call(this, Class, Old, New, Color);
++}
++CChangesParaTextPrLook.prototype = Object.create(AscDFH.CChangesBaseProperty.prototype);
++CChangesParaTextPrLook.prototype.constructor = CChangesParaTextPrLook;
++CChangesParaTextPrLook.prototype.Type = AscDFH.historyitem_TextPr_Look;
++CChangesParaTextPrLook.prototype.private_SetValue = function(Value)
++{
++	this.Class.Value.Look = Value;
++};
++CChangesParaTextPrLook.prototype.WriteToBinary = function(Writer)
++{
++	Writer.WriteString2(JSON.stringify([this.Old || null, this.New || null]));
++};
++CChangesParaTextPrLook.prototype.ReadFromBinary = function(Reader)
++{
++	let v    = JSON.parse(Reader.GetString2());
++	this.Old = v[0] || undefined;
++	this.New = v[1] || undefined;
++};
++CChangesParaTextPrLook.prototype.Merge = private_ParaTextPrChangesOnMergeValue;
+ /**
+  * @constructor
+  * @extends {AscDFH.CChangesBaseLongProperty}
+diff --git a/word/Editor/Paragraph/RunContent/Space.js b/word/Editor/Paragraph/RunContent/Space.js
+index ba06413..950ff3b 100644
+--- a/word/Editor/Paragraph/RunContent/Space.js
++++ b/word/Editor/Paragraph/RunContent/Space.js
+@@ -147,7 +147,7 @@
+ 	CRunSpace.prototype.SetWidth = function(width, textPr)
+ 	{
+ 		let fontSize = (((this.Flags >> 16) & 0xFFFF) / 64);
+-		let Temp = width * fontSize;
++		let Temp = width * fontSize * AscWord.lookScale(textPr); // SwiftOffice 2026-12-25
+ 		
+ 		var ResultWidth  = (Math.max((Temp + textPr.Spacing), 0) * AscWord.TEXTWIDTH_DIVIDER) | 0;
+ 		this.Width       = ResultWidth;
+diff --git a/word/Editor/Paragraph/TextShaper.js b/word/Editor/Paragraph/TextShaper.js
+index e677a71..fcd60ba 100644
+--- a/word/Editor/Paragraph/TextShaper.js
++++ b/word/Editor/Paragraph/TextShaper.js
+@@ -205,7 +205,8 @@
+ 			this.BufferIndex += nCodePointsCount;
+ 		}
+ 		
+-		let _nWidth = (nWidth + (this.Spacing / this.FontSize)) / nCodePointsCount;
++		// SwiftOffice 2026-12-25: letters can be stretched, w:w
++		let _nWidth = (nWidth * AscWord.lookScale(this.TextPr) + (this.Spacing / this.FontSize)) / nCodePointsCount;
+ 		if (1 === nCodePointsCount)
+ 		{
+ 			this.private_HandleItem(this.Buffer[curIndex], nGrapheme, _nWidth, this.FontSize, this.FontSlot, CODEPOINT_TYPE.BASE);
+@@ -332,6 +333,7 @@
+ 			&& t.CS === oTextPr.CS
+ 			&& t.RTL === oTextPr.RTL
+ 			&& t.Vanish === oTextPr.Vanish
++			&& AscWord.lookKey(t.Look) === AscWord.lookKey(oTextPr.Look)
+ 			&& t.Ligatures === oTextPr.Ligatures
+ 			&& t.RFonts.IsEqualSlot(oTextPr.RFonts, this.FontSlot));
+ 	};
+diff --git a/word/Editor/Paragraph/draw/content-draw-state.js b/word/Editor/Paragraph/draw/content-draw-state.js
+index d432e21..4d7990f 100644
+--- a/word/Editor/Paragraph/draw/content-draw-state.js
++++ b/word/Editor/Paragraph/draw/content-draw-state.js
+@@ -389,6 +389,61 @@
+ 	 */
+ 	ParagraphContentDrawState.prototype.handleText = function(text, direction)
+ 	{
++		// SwiftOffice 2026-12-25: stretched letters, emphasis marks, and the old outline, shadow, emboss and engrave
++		let look = this.textPr && this.textPr.Look, self = this;
++		if (look && !this.lookDrawing && this.Graphics.setTextScale && (look.w || look.em || look.outline || look.shadow || look.emboss || look.imprint))
++		{
++			let x = this.X, size = this.textPr.FontSize * g_dKoef_pt_to_mm, d = Math.max(size * 0.03, 0.08), color = this.getTextColor() || this.autoColor || {r : 0, g : 0, b : 0};
++			let copy = function(dx, dy, r, g, b)
++			{
++				self.Graphics.b_color1(r, g, b, 255);
++				let was = self.yOffset;
++				self.X = x + dx; self.yOffset = was - dy; self.handleText(text, direction); self.yOffset = was; self.X = x;
++			};
++			this.lookDrawing = true;
++			this.Graphics.setTextScale(AscWord.lookScale(this.textPr));
++			if (look.outline)
++			{
++				[[-d, 0], [d, 0], [0, -d], [0, d], [-d, -d], [d, d], [-d, d], [d, -d]].forEach(function(p) { copy(p[0], p[1], color.r, color.g, color.b); });
++				copy(0, 0, 255, 255, 255);
++			}
++			else if (look.emboss || look.imprint)
++			{
++				let s = look.emboss ? 1 : -1;
++				copy(s * d, s * d, 128, 128, 128);
++				copy(0, 0, 245, 245, 245);
++			}
++			else
++			{
++				if (look.shadow)
++					copy(d * 1.5, d * 1.5, 160, 160, 160);
++				copy(0, 0, color.r, color.g, color.b);
++			}
++			this.Graphics.setTextScale(1);
++			this.lookDrawing = false;
++			if (look.em && "none" !== look.em && 0x0020 !== text.Value)
++			{
++				let cx = x + text.GetWidthVisible() / 2, cy = "underDot" === look.em ? this.calcY - this.yOffset + size * 0.28 : this.calcY - this.yOffset - size * 0.95, r = size * ("circle" === look.em ? 0.07 : 0.05), k = r * 0.5523;
++				this.Graphics.b_color1(color.r, color.g, color.b, 255);
++				this.Graphics.p_color(color.r, color.g, color.b, 255);
++				let grid = this.Graphics.GetIntegerGrid();
++				if (grid) this.Graphics.SetIntegerGrid(false);
++				this.Graphics._s();
++				this.Graphics._m(cx - r, cy);
++				this.Graphics._c(cx - r, cy - k, cx - k, cy - r, cx, cy - r);
++				this.Graphics._c(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
++				this.Graphics._c(cx + r, cy + k, cx + k, cy + r, cx, cy + r);
++				this.Graphics._c(cx - k, cy + r, cx - r, cy + k, cx - r, cy);
++				this.Graphics._z();
++				if ("circle" === look.em) { this.Graphics.p_width(size * 25); this.Graphics.ds(); } else this.Graphics.df();
++				this.Graphics._e();
++				if (grid) this.Graphics.SetIntegerGrid(true);
++			}
++			this.X = x + text.GetWidthVisible();
++			this.updateGraphicsState();
++			return;
++		}
++
+ 		if (AscBidi.DIRECTION.R === direction && AscBidi.isPairedBracket(text.GetCodePoint()))
+ 			text.Draw(this.X, this.calcY - this.yOffset, this.Graphics, this, this.textPr, AscBidi.getPairedBracketGrapheme(text.Grapheme));
+ 		else
+diff --git a/word/Editor/Paragraph/draw/line-draw-state.js b/word/Editor/Paragraph/draw/line-draw-state.js
+index 821ac27..eda1451 100644
+--- a/word/Editor/Paragraph/draw/line-draw-state.js
++++ b/word/Editor/Paragraph/draw/line-draw-state.js
+@@ -304,7 +304,9 @@
+ 						endX   = this.paraLineRange.CorrectX(endX);
+ 					}					
+ 					--this.Spaces;
++					this.drawnSpace = true;
+ 					this.addLines(startX, endX, undefined, oTextDrawerInfo);
++					this.drawnSpace = false;
+ 				}
+ 				break;
+ 			case para_Drawing:
+@@ -885,7 +887,16 @@
+ 		}
+ 		else if (this.isUnderline)
+ 		{
+-			this.Underline.Add(startX, endX, this.color, oTextDrawerInfo, this.textPr);
++			// SwiftOffice 2026-12-25: the underline's own color and style
++			let look = this.textPr && this.textPr.Look, color = this.color;
++			if (look && look.u === Asc.UnderlineType.Words && this.drawnSpace)
++				return;
++			if (look && look.uc && /^[0-9a-f]{6}$/i.test(look.uc))
++			{
++				let n = parseInt(look.uc, 16);
++				color = {r : n >> 16, g : (n >> 8) & 255, b : n & 255};
++			}
++			this.Underline.Add(startX, endX, color, oTextDrawerInfo, this.textPr);
+ 		}
+ 	};
+ 	ParagraphLineDrawState.prototype.addCompositeInputLine = function(element, run, inRunPos)
+diff --git a/word/Editor/Run.js b/word/Editor/Run.js
+index 161e8b6..2a494a5 100644
+--- a/word/Editor/Run.js
++++ b/word/Editor/Run.js
+@@ -7197,6 +7197,7 @@ ParaRun.prototype.Clear_TextFormatting = function(DefHyper, bHighlight)
+ 	this.Set_Shd(undefined);
+ 	this.Set_TextFill(undefined);
+ 	this.Set_TextOutline(undefined);
++	this.SetLook(undefined);
+ 
+ 	if(bHighlight)
+ 	{
+@@ -8135,6 +8136,12 @@ ParaRun.prototype.Apply_Pr = function(TextPr)
+ 	if (undefined !== TextPr.Ligatures)
+ 		this.SetLigatures(null === TextPr.Ligatures ? undefined : TextPr.Ligatures);
+ 
++	// SwiftOffice 2026-12-25: a plain underline replaces a styled one
++	if (undefined !== TextPr.Look)
++		this.SetLook(null === TextPr.Look ? undefined : AscWord.mergeLook(this.Pr.Look, TextPr.Look));
++	else if (undefined !== TextPr.Underline && this.Pr.Look && undefined !== this.Pr.Look.u)
++		this.SetLook(AscWord.mergeLook(this.Pr.Look, {u : null, uc : null, ut : null}));
++
+ 	for (var nPos = 0, nCount = this.Content.length; nPos < nCount; ++nPos)
+ 	{
+ 		if (para_End === this.Content[nPos].Type)
+@@ -8925,6 +8932,15 @@ ParaRun.prototype.Set_Shd = function(Shd)
+     this.Recalc_CompiledPr(false);
+     this.private_UpdateTrackRevisionOnChangeTextPr(true);
+ };
++ParaRun.prototype.SetLook = function(look) // SwiftOffice 2026-12-25
++{
++	if (AscWord.lookKey(this.Pr.Look) === AscWord.lookKey(look))
++		return;
++
++	let change = new CChangesRunLook(this, this.Pr.Look, look);
++	AscCommon.History.Add(change);
++	change.Redo();
++};
+ ParaRun.prototype.SetLigatures = function(nType)
+ {
+ 	if (this.Pr.Ligatures === nType)
+diff --git a/word/Editor/RunChanges.js b/word/Editor/RunChanges.js
+index 73993e2..8a2516d 100644
+--- a/word/Editor/RunChanges.js
++++ b/word/Editor/RunChanges.js
+@@ -87,6 +87,7 @@ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_BoldCS]                = CChang
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_ItalicCS]              = CChangesRunItalicCS;
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_FontSizeCS]            = CChangesRunFontSizeCS;
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_Ligatures]             = CChangesRunLigatures;
++AscDFH.changesFactory[AscDFH.historyitem_ParaRun_Look]                  = CChangesRunLook;
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_CS]                    = CChangesRunCS;
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_RTL]                   = CChangesRunRTL;
+ AscDFH.changesFactory[AscDFH.historyitem_ParaRun_MathMetaData]          = CChangesRunMathMetaData;
+@@ -183,6 +184,7 @@ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_TextPr]            = [
+ 	AscDFH.historyitem_ParaRun_RFonts_CS_Theme,
+ 	AscDFH.historyitem_ParaRun_RFonts_EastAsia_Theme,
+ 	AscDFH.historyitem_ParaRun_Ligatures,
++	AscDFH.historyitem_ParaRun_Look,
+ 	AscDFH.historyitem_ParaRun_CS,
+ 	AscDFH.historyitem_ParaRun_RTL
+ ];
+@@ -235,6 +237,10 @@ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_RFonts_Ascii_Theme]      =
+ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_RFonts_HAnsi_Theme]      = [AscDFH.historyitem_ParaRun_TextPr, AscDFH.historyitem_ParaRun_RFonts, AscDFH.historyitem_ParaRun_RFonts_HAnsi_Theme];
+ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_RFonts_CS_Theme]         = [AscDFH.historyitem_ParaRun_TextPr, AscDFH.historyitem_ParaRun_RFonts, AscDFH.historyitem_ParaRun_RFonts_CS_Theme];
+ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_RFonts_EastAsia_Theme]   = [AscDFH.historyitem_ParaRun_TextPr, AscDFH.historyitem_ParaRun_RFonts, AscDFH.historyitem_ParaRun_RFonts_EastAsia_Theme];
++AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_Look] = [
++	AscDFH.historyitem_ParaRun_TextPr,
++	AscDFH.historyitem_ParaRun_Look
++];
+ AscDFH.changesRelationMap[AscDFH.historyitem_ParaRun_Ligatures] = [
+ 	AscDFH.historyitem_ParaRun_TextPr,
+ 	AscDFH.historyitem_ParaRun_Ligatures
+@@ -1845,6 +1851,11 @@ CChangesRunTextPr.prototype.Merge = function(oChange)
+ 			this.New.FontSizeCS = oChange.New;
+ 			break;
+ 		}
++		case AscDFH.historyitem_ParaRun_Look:
++		{
++			this.New.Look = oChange.New;
++			break;
++		}
+ 		case AscDFH.historyitem_ParaRun_Ligatures:
+ 		{
+ 			this.New.Ligatures = oChange.New;
+@@ -2726,6 +2737,39 @@ CChangesRunFontSizeCS.prototype.private_SetValue = function(Value)
+ CChangesRunFontSizeCS.prototype.Load = private_ParaRunChangesLoadTextPr;
+ CChangesRunFontSizeCS.prototype.Merge = private_ParaRunChangesOnMergeTextPr;
+ CChangesRunFontSizeCS.prototype.CheckLock = private_ParagraphContentChangesCheckLock;
++/**
++ * SwiftOffice 2026-12-25: a change of CTextPr.Look
++ * @constructor
++ * @extends {AscDFH.CChangesBaseProperty}
++ */
++function CChangesRunLook(Class, Old, New, Color)
++{
++	AscDFH.CChangesBaseProperty.call(this, Class, Old, New, Color);
++}
++CChangesRunLook.prototype = Object.create(AscDFH.CChangesBaseProperty.prototype);
++CChangesRunLook.prototype.constructor = CChangesRunLook;
++CChangesRunLook.prototype.Type = AscDFH.historyitem_ParaRun_Look;
++CChangesRunLook.prototype.private_SetValue = function(Value)
++{
++	let oRun = this.Class;
++	oRun.Pr.Look = Value;
++
++	oRun.Recalc_CompiledPr(true);
++	oRun.private_UpdateShapeText();
++	oRun.private_UpdateTrackRevisionOnChangeTextPr(false);
++};
++CChangesRunLook.prototype.WriteToBinary = function(Writer)
++{
++	Writer.WriteString2(JSON.stringify([this.Old || null, this.New || null]));
++};
++CChangesRunLook.prototype.ReadFromBinary = function(Reader)
++{
++	let v    = JSON.parse(Reader.GetString2());
++	this.Old = v[0] || undefined;
++	this.New = v[1] || undefined;
++};
++CChangesRunLook.prototype.Merge = private_ParaRunChangesOnMergeTextPr;
++CChangesRunLook.prototype.CheckLock = private_ParagraphContentChangesCheckLock;
+ /**
+  * @constructor
+  * @extends {AscDFH.CChangesBaseLongProperty}
+diff --git a/word/Editor/Serialize2.js b/word/Editor/Serialize2.js
+index 08a2fe3..a040fa4 100644
+--- a/word/Editor/Serialize2.js
++++ b/word/Editor/Serialize2.js
+@@ -3141,7 +3141,7 @@ function Binary_rPrWriter(memory, saveParams)
+             this.memory.WriteByte(c_oSerPropLenType.Byte);
+ 
+ 			if (rPr.Underline)
+-				this.memory.WriteByte(Asc.UnderlineType.Single);
++				this.memory.WriteByte(rPr.Look && undefined !== rPr.Look.u ? rPr.Look.u : Asc.UnderlineType.Single);
+ 			else
+ 				this.memory.WriteByte(Asc.UnderlineType.None);
+         }
+@@ -3427,6 +3427,32 @@ function Binary_rPrWriter(memory, saveParams)
+ 			this.memory.WriteByte(c_oSerPropLenType.Byte);
+ 			this.memory.WriteByte(rPr.Ligatures);
+ 		}
++		// SwiftOffice 2026-12-25: written back as they were read, see AscWord.mergeLook
++		if (rPr.Look)
++		{
++			let look = rPr.Look, memory = this.memory, marks = [];
++			let number = function(type, v) { memory.WriteByte(type); memory.WriteByte(c_oSerPropLenType.Long); memory.WriteLong(v); };
++			if (look.w) number(44, look.w);
++			if (look.kern) number(56, look.kern);
++			["uc", "ut", "em", "outline", "shadow", "emboss", "imprint"].forEach(function(k) { if (look[k]) marks.push(k + "=" + look[k]); });
++			if (marks.length)
++			{
++				memory.WriteByte(100);
++				memory.WriteByte(c_oSerPropLenType.Variable);
++				memory.WriteString2(marks.join(";"));
++			}
++			for (let k in look)
++			{
++				if ("r" !== k[0])
++					continue;
++				let bytes = look[k];
++				memory.WriteByte(parseInt(k.substr(1)));
++				memory.WriteByte(c_oSerPropLenType.Variable);
++				memory.WriteLong(bytes.length / 2);
++				for (let i = 0; i < bytes.length; i += 2)
++					memory.WriteByte(parseInt(bytes.substr(i, 2), 16));
++			}
++		}
+     };
+ };
+ function Binary_oMathWriter(memory, oMathPara, saveParams)
+@@ -10160,7 +10186,9 @@ function Binary_rPrReader(doc, oReadResult, stream)
+                 rPr.Italic = (this.stream.GetUChar() != 0);
+                 break;
+             case c_oSerProp_rPrType.Underline:
+-                rPr.Underline = (this.stream.GetUChar() !== Asc.UnderlineType.None);
++                var underlineType = this.stream.GetUChar();
++                rPr.Underline = (underlineType !== Asc.UnderlineType.None);
++                if (rPr.Underline) rPr.Look = AscWord.mergeLook(rPr.Look, {u : underlineType}); // SwiftOffice 2026-12-25
+                 break;
+             case c_oSerProp_rPrType.Strikeout:
+                 rPr.Strikeout = (this.stream.GetUChar() != 0);
+@@ -10390,6 +10418,24 @@ function Binary_rPrReader(doc, oReadResult, stream)
+ 			case c_oSerProp_rPrType.Ligatures:
+ 				rPr.Ligatures = this.stream.GetByte();
+ 				break;
++			case 44: // SwiftOffice 2026-12-25: character scale
++				rPr.Look = AscWord.mergeLook(rPr.Look, {w : this.stream.GetLongLE()});
++				break;
++			case 56: // kerning
++				rPr.Look = AscWord.mergeLook(rPr.Look, {kern : this.stream.GetLongLE()});
++				break;
++			case 100: // underline color, emphasis and old text effects
++				let marks = {};
++				this.stream.GetString2LE(length).split(";").forEach(function(m) { let i = m.indexOf("="); if (i > 0) marks[m.substr(0, i)] = m.substr(i + 1); });
++				rPr.Look = AscWord.mergeLook(rPr.Look, marks);
++				break;
++			case 45: case 47: case 48: case 49: case 50: case 51: case 52: case 53: case 54: case 55: case 57: // kept as they are
++				let kept = {}, bytes = "";
++				for (let i = 0; i < length; ++i)
++					bytes += (256 + this.stream.GetUChar()).toString(16).substr(1);
++				kept["r" + type] = bytes;
++				rPr.Look = AscWord.mergeLook(rPr.Look, kept);
++				break;
+             default:
+                 res = c_oSerConstants.ReadUnknown;
+                 break;
+diff --git a/word/Editor/Styles.js b/word/Editor/Styles.js
+index cb3de96..b7444df 100644
+--- a/word/Editor/Styles.js
++++ b/word/Editor/Styles.js
+@@ -13118,6 +13118,7 @@ function CTextPr()
+     this.Shd        = undefined;
+     this.Vanish     = undefined;
+ 	this.Ligatures  = undefined;
++	this.Look       = undefined; // SwiftOffice 2026-12-25: underline style and color, scale, kerning and the rest, see AscWord.mergeLook
+ 
+     this.TextOutline    = undefined;
+     this.TextFill       = undefined;
+@@ -13160,6 +13161,7 @@ CTextPr.prototype.Clear = function()
+ 	this.Shd            = undefined;
+ 	this.Vanish         = undefined;
+ 	this.Ligatures      = undefined;
++	this.Look           = undefined;
+ 	this.TextOutline    = undefined;
+ 	this.TextFill       = undefined;
+ 	this.HighlightColor = undefined;
+@@ -13225,6 +13227,7 @@ CTextPr.prototype.Copy = function(bCopyPrChange, oPr)
+ 
+ 	TextPr.Vanish    = this.Vanish;
+ 	TextPr.Ligatures = this.Ligatures;
++	TextPr.Look      = this.Look;
+ 
+ 	if (true === bCopyPrChange && undefined !== this.PrChange)
+ 	{
+@@ -13264,6 +13267,7 @@ CTextPr.prototype.createDuplicateForSmartArt = function(oPr)
+ 
+ 	TextPr.Vanish    = this.Vanish;
+ 	TextPr.Ligatures = this.Ligatures;
++	TextPr.Look      = this.Look;
+ 
+ 	if (oPr.custT) {
+ 		TextPr.FontSize = this.FontSize;
+@@ -13417,6 +13421,9 @@ CTextPr.prototype.Merge = function(TextPr)
+ 	if (undefined !== TextPr.Ligatures && null !== TextPr.Ligatures)
+ 		this.Ligatures = TextPr.Ligatures;
+ 
++	if (TextPr.Look)
++		this.Look = AscWord.mergeLook(this.Look, TextPr.Look);
++
+ 	if (TextPr.TextOutline)
+ 		this.TextOutline = TextPr.TextOutline.createDuplicate();
+ 
+@@ -13596,6 +13603,11 @@ CTextPr.prototype.Apply = function(textPr)
+ 	else if (undefined !== textPr.Ligatures)
+ 		this.Ligatures = textPr.Ligatures;
+ 	
++	if (null === textPr.Look)
++		this.Look = undefined;
++	else if (undefined !== textPr.Look)
++		this.Look = AscWord.mergeLook(this.Look, textPr.Look);
++	
+ 	if (null === textPr.FontScale)
+ 		this.FontScale = undefined;
+ 	else if (undefined !== textPr.FontScale)
+@@ -13633,6 +13645,7 @@ CTextPr.prototype.InitDefault = function(nCompatibilityMode)
+ 	this.Shd     = undefined;
+ 	this.Vanish  = false;
+ 	this.Ligatures  = Asc.LigaturesType.None;
++	this.Look       = undefined;
+ 
+ 	this.TextOutline    = undefined;
+ 	this.TextFill       = undefined;
+@@ -13712,6 +13725,7 @@ CTextPr.prototype.Set_FromObject = function(TextPr, isUndefinedToNull)
+ 
+ 	this.Vanish         = CheckUndefinedToNull(isUndefinedToNull, TextPr.Vanish);
+ 	this.Ligatures      = CheckUndefinedToNull(isUndefinedToNull, TextPr.Ligatures);
++	this.Look           = TextPr.Look;
+ 	this.Unifill        = CheckUndefinedToNull(isUndefinedToNull, TextPr.Unifill);
+ 	this.FontRef        = CheckUndefinedToNull(isUndefinedToNull, TextPr.FontRef);
+ 	this.TextFill       = CheckUndefinedToNull(isUndefinedToNull, TextPr.TextFill);
+@@ -13829,6 +13843,9 @@ CTextPr.prototype.Compare = function(TextPr)
+ 	if (undefined !== this.Ligatures && this.Ligatures !== TextPr.Ligatures)
+ 		this.Ligatures = undefined;
+ 
++	if (AscWord.lookKey(this.Look) !== AscWord.lookKey(TextPr.Look))
++		this.Look = AscWord.commonLook(this.Look, TextPr.Look);
++
+ 	if (undefined !== this.FontScale && this.FontScale !== TextPr.FontScale)
+ 		this.FontScale = undefined;
+ 
+@@ -14212,6 +14229,8 @@ CTextPr.prototype.Write_ToBinary = function(Writer)
+ 		Flags |= (1 << 31);
+ 	}
+ 
++	Writer.WriteString2(AscWord.lookKey(this.Look)); // SwiftOffice 2026-12-25: styles are also cached by what is written here
++
+ 	var EndPos = Writer.GetCurPosition();
+ 	Writer.Seek(StartPos);
+ 	Writer.WriteLong(Flags);
+@@ -14379,6 +14398,10 @@ CTextPr.prototype.Read_FromBinary = function(Reader)
+ 
+ 	if (Flags & (1 << 31))
+ 		this.Ligatures = Reader.GetByte();
++
++	let look = Reader.GetString2();
++	if (look)
++		this.Look = JSON.parse(look);
+ };
+ CTextPr.prototype.Check_NeedRecalc = function()
+ {
+@@ -14640,6 +14663,9 @@ CTextPr.prototype.Is_Equal = function(TextPr)
+ 	if (this.Vanish !== TextPr.Vanish)
+ 		return false;
+ 
++	if (AscWord.lookKey(this.Look) !== AscWord.lookKey(TextPr.Look))
++		return false;
++
+ 	if (this.Ligatures !== TextPr.Ligatures)
+ 		return false;
+ 
+@@ -14693,6 +14719,7 @@ CTextPr.prototype.Is_Empty = function()
+ 		|| undefined !== this.Shd
+ 		|| undefined !== this.Vanish
+ 		|| undefined !== this.Ligatures
++		|| undefined !== this.Look
+ 		|| undefined !== this.TextOutline
+ 		|| undefined !== this.TextFill
+ 		|| undefined !== this.HighlightColor)
+@@ -14806,6 +14833,9 @@ CTextPr.prototype.GetDiff = function(oTextPr)
+ 	if (this.Ligatures !== oTextPr.Ligatures)
+ 		oResultTextPr.Ligatures = this.Ligatures;
+ 
++	if (AscWord.lookKey(this.Look) !== AscWord.lookKey(oTextPr.Look))
++		oResultTextPr.Look = this.Look;
++
+ 	if (this.Shd && !this.Shd.IsEqual(oTextPr.Shd))
+ 		oResultTextPr.Shd = this.Shd.Copy();
+ 
+@@ -15046,6 +15076,29 @@ CTextPr.prototype.SetShd = function(nType, nR, nG, nB)
+ 
+ 	this.Shd.Color.Set(nR, nG, nB);
+ };
++// SwiftOffice 2026-12-25: text settings that ONLYOFFICE read past and lost. `Look` is never changed in place; a new one is made instead.
++// u: underline style (Asc.UnderlineType), uc: its color as RRGGBB, ut: its theme color, w: width in percent, kern: kerning from this size on, in half points,
++// em: emphasis mark, outline, shadow, emboss, imprint: true, and "r" with a number: anything else, kept as it came.
++AscWord.mergeLook = function(base, add)
++{
++	let all = Object.assign({}, base, add), look = {}, any = false;
++	Object.keys(all).sort().forEach(function(k) { if (null !== all[k] && undefined !== all[k]) { look[k] = all[k]; any = true; } });
++	return any ? look : undefined;
++};
++AscWord.lookScale = function(textPr)
++{
++	return textPr && textPr.Look && textPr.Look.w ? textPr.Look.w / 100 : 1;
++};
++AscWord.lookKey = function(look)
++{
++	return look ? JSON.stringify(look) : "";
++};
++AscWord.commonLook = function(a, b)
++{
++	let same = {};
++	for (let k in a || {}) { if (b && b[k] === a[k]) same[k] = a[k]; }
++	return AscWord.mergeLook(same);
++};
+ CTextPr.prototype.SetLigatures = function(nType)
+ {
+ 	this.Ligatures = nType;

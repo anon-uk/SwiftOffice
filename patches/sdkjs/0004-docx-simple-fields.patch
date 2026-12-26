@@ -1,0 +1,58 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+The parser for simple fields (w:fldSimple) takes every field name it does not know for a bookmark,
+so AUTHOR, FILENAME, TITLE, DOCPROPERTY, CREATEDATE and many others were saved as REF fields, and =
+formulas lost their expression. The instruction from the file is now kept and written back unless
+the field was changed.
+
+diff --git a/word/Editor/Field.js b/word/Editor/Field.js
+index 0d3f7a2..2da7d82 100644
+--- a/word/Editor/Field.js
++++ b/word/Editor/Field.js
+@@ -93,6 +93,9 @@ ParaField.prototype.Copy = function(Selected, oPr)
+ 		newField.FieldType = this.FieldType;
+ 		newField.Arguments = this.Arguments;
+ 		newField.Switches  = this.Switches;
++		// SwiftOffice 2026-12-25: see SetInstructionSource.
++		newField.InstructionSource    = this.InstructionSource;
++		newField.InstructionSourceKey = this.InstructionSourceKey;
+ 
+ 		if (editor)
+ 			editor.WordControl.m_oLogicDocument.Register_Field(newField);
+@@ -559,8 +562,23 @@ ParaField.prototype.Update = function(isCreateHistoryPoint, isRecalculate)
+ 		this.Add_ToContent(0, oRun);
+ 	}
+ };
++// SwiftOffice 2026-12-25: the parser only knows some field types and takes any other name for a bookmark, so
++// AUTHOR, FILENAME, TITLE, DOCPROPERTY and others were saved as REF, and = formulas lost their expression.
++// Keep the text from the file and return it for as long as the parsed field has not been changed.
++ParaField.prototype.SetInstructionSource = function(instructionLine)
++{
++	this.InstructionSource    = instructionLine;
++	this.InstructionSourceKey = this.private_GetInstructionKey();
++};
++ParaField.prototype.private_GetInstructionKey = function()
++{
++	return JSON.stringify([this.FieldType, this.Arguments, this.Switches]);
++};
+ ParaField.prototype.GetInstructionLine = function()
+ {
++	if (this.InstructionSource && this.InstructionSourceKey === this.private_GetInstructionKey())
++		return this.InstructionSource;
++
+ 	let Instr = "";
+ 	let name;
+ 	switch (this.FieldType)
+diff --git a/word/Editor/Serialize2.js b/word/Editor/Serialize2.js
+index 9d70e92..08a2fe3 100644
+--- a/word/Editor/Serialize2.js
++++ b/word/Editor/Serialize2.js
+@@ -11884,6 +11884,7 @@ function Binary_DocumentTableReader(doc, oReadResult, openParams, stream, curNot
+ 			let Instruction = oParser.GetInstructionClass(Instr);
+ 			oParser.InitParaFieldArguments(Instruction.Type, Instr, elem);
+ 			if (AscWord.fieldtype_UNKNOWN !== elem.FieldType) {
++				elem.SetInstructionSource(Instr); // SwiftOffice 2026-12-25: saved unchanged, see ParaField.SetInstructionSource.
+ 				oFldSimpleObj.ParaField = elem;
+ 			} else {
+ 				this.ConcatContent(elem.Content);

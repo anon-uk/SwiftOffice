@@ -1,0 +1,308 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+3-D settings of shapes were dropped on saving; calculated fields of pivot tables, smooth starts and ends of animations, and old-style figures were not worked out; SmartArt data without layout points could not be opened.
+Test: Tests/compat/test_patches.py, sdkjs/0010-3d-shapes-and-calculated-fields; Scripts/test-commands.sh
+
+diff --git a/cell/model/FormulaObjects/databaseFunctions.js b/cell/model/FormulaObjects/databaseFunctions.js
+index 47b6080..f2d03d1 100644
+--- a/cell/model/FormulaObjects/databaseFunctions.js
++++ b/cell/model/FormulaObjects/databaseFunctions.js
+@@ -63,8 +63,24 @@ function (window, undefined) {
+ 		this.mean = 0;
+ 		this.M2 = 0;
+ 		this.errorType = null;
++		// SwiftOffice 2026-12-25: a calculated field keeps the sums of the fields its formula names
++		this.calc = null;
++		this.sums = null;
++	};
++	StatisticOnlineAlgorithm.prototype.addCalc = function (calc, index, val) {
++		this.calc = calc;
++		this.sums = this.sums || {};
++		if (index >= 0) {
++			this.sums[index] = (this.sums[index] || 0) + val;
++		}
+ 	};
+ 	StatisticOnlineAlgorithm.prototype.union = function (val, isCalculated) {
++		if (val.calc) {
++			this.addCalc(val.calc, -1, 0);
++			for (var index in val.sums) {
++				this.addCalc(val.calc, index, val.sums[index]);
++			}
++		}
+ 		this.isCalculated = !!isCalculated;
+ 		this.min = Math.min(this.min, val.min);
+ 		this.max = Math.max(this.max, val.max);
+@@ -139,6 +155,9 @@ function (window, undefined) {
+ 		if (this.isEmpty() && !this.isCalculated) {
+ 			return oCellValue;
+ 		}
++		if (this.calc) {
++			return this.calc.getValue(this.sums);
++		}
+ 		oCellValue = new AscCommonExcel.CCellValue();
+ 		oCellValue.type = AscCommon.CellValueType.Number;
+ 		if (null !== this.errorType && dataType !== Asc.c_oAscItemType.Count && dataType !== Asc.c_oAscItemType.CountA) {
+diff --git a/cell/model/PivotTables.js b/cell/model/PivotTables.js
+index d3b49ff..f36bdd9 100644
+--- a/cell/model/PivotTables.js
++++ b/cell/model/PivotTables.js
+@@ -2607,6 +2607,23 @@ CT_PivotCacheRecords.prototype._getDataMapRowToTotal = function(cacheFields, row
+ 			} else if (c_oAscPivotRecType.Missing !== val.type) {
+ 				total.addCount();
+ 			}
++		} else if (cacheField.formula) {
++			// SwiftOffice 2026-12-25: a calculated field has no records of its own
++			var calc = cacheField.getCalc(cacheFields);
++			total.addCalc(calc, -1, 0);
++			total.addCount();
++			for (var j = 0; j < calc.fields.length; ++j) {
++				var calcIndex = calc.fields[j];
++				if (calcIndex < this.getColsCount()) {
++					val = this._cols[calcIndex].get(row);
++					if (c_oAscPivotRecType.Index === val.type) {
++						val = cacheFields[calcIndex].getSharedItem(val.val) || val;
++					}
++					if (c_oAscPivotRecType.Number === val.type) {
++						total.addCalc(calc, calcIndex, val.val);
++					}
++				}
++			}
+ 		}
+ 	}
+ };
+@@ -15617,7 +15634,97 @@ CT_CacheField.prototype.getGroupOrSharedIndex = function (cacheFieldBase, index)
+ 		return index;
+ 	}
+ };
++// SwiftOffice 2026-12-25: reads a calculated field's formula, such as Total*0.1 or 'Unit Price'*Qty, once
++CT_CacheField.prototype.getCalc = function (cacheFields) {
++	if (this.calc && this.calc.formula === this.formula) {
++		return this.calc;
++	}
++	var names = {}, fields = [], parts = [], rest = String(this.formula).replace(/^=/, '');
++	for (var i = 0; i < cacheFields.length; ++i) {
++		if (cacheFields[i] !== this) {
++			names[cacheFields[i].name.toLowerCase()] = i;
++		}
++	}
++	// text in double quotes, names in single quotes, plain names (not functions), and everything else
++	var reg = /"(?:[^"]|"")*"|'((?:[^']|'')+)'|([A-Za-z_\u0080-\uFFFF][\w.\u0080-\uFFFF]*)(?!\s*\(|[\w.])/g, m, last = 0;
++	while (null !== (m = reg.exec(rest))) {
++		var name = m[1] ? m[1].replace(/''/g, "'") : m[2];
++		var index = undefined === name ? undefined : names[name.toLowerCase()];
++		if (undefined !== index) {
++			parts.push(rest.slice(last, m.index), index);
++			last = m.index + m[0].length;
++			// a field made from others is worked out from their fields
++			var inner = cacheFields[index].formula ? cacheFields[index].getCalc(cacheFields).fields : [index];
++			for (var j = 0; j < inner.length; ++j) {
++				if (-1 === fields.indexOf(inner[j])) {
++					fields.push(inner[j]);
++				}
++			}
++		}
++	}
++	parts.push(rest.slice(last));
++	var cache = {};
++	this.calc = {formula: this.formula, fields: fields, getValue: function (sums) {
++		var text = '';
++		for (var i = 0; i < parts.length; ++i) {
++			if (i % 2) {
++				var inner = cacheFields[parts[i]].formula ? cacheFields[parts[i]].getCalc(cacheFields).getValue(sums).number : sums[parts[i]];
++				text += '(' + (inner || 0) + ')';
++			} else {
++				text += parts[i];
++			}
++		}
++		if (cache[text]) {
++			return cache[text];
++		}
++		var res = new AscCommonExcel.CCellValue();
++		var f = new AscCommonExcel.parserFormula(text, null, Asc.editor.wbModel.getActiveWs());
++		var elem = f.parse() ? f.calculate() : null;
++		if (elem && AscCommonExcel.cElementType.error !== elem.type && isFinite(elem.tocNumber().getValue())) {
++			res.type = AscCommon.CellValueType.Number;
++			res.number = elem.tocNumber().getValue();
++		} else {
++			res.type = AscCommon.CellValueType.Error;
++			res.text = elem && AscCommonExcel.cElementType.error === elem.type ? elem.getValue() : '#VALUE!';
++		}
++		return cache[text] = res;
++	}};
++	return this.calc;
++};
++CT_pivotTableDefinition.prototype.asc_addCalculatedField = function (api, name, formula) {
++	var pivotTable = this, sheetId = this.worksheet.getId(), index = -1;
++	api._changePivotAndConnectedByPivotCacheWithLock(pivotTable, true, function (confirmation) {
++		return api._changePivot(pivotTable, confirmation, true, function () {
++			var oldPivot = new AscCommonExcel.UndoRedoData_BinaryWrapper(pivotTable.cloneForHistory(true, false));
++			var tmpPivot = pivotTable.cloneForHistory(true, false);
++			tmpPivot.cacheDefinition.cacheRecords = pivotTable.cacheDefinition.cacheRecords;
++			pivotTable.setCacheDefinition(tmpPivot.cacheDefinition);
++			AscFormat.ExecuteNoHistory(function () {
++				var field = new CT_CacheField();
++				field.name = name;
++				field.formula = formula;
++				field.num = AscCommonExcel.Num.prototype.initFromParams(0);
++				field.databaseField = false;
++				index = pivotTable.asc_getCacheFields().length;
++				pivotTable.asc_getCacheFields().push(field);
++				var pivotField = new CT_PivotField(true);
++				pivotField.dragToRow = pivotField.dragToCol = pivotField.dragToPage = false;
++				pivotTable.asc_getPivotFields().push(pivotField);
++				pivotTable.addDataFieldAndReIndex({pivotIndex: index});
++				pivotTable.addValuesField(true);
++			}, api);
++			var newPivot = new AscCommonExcel.UndoRedoData_BinaryWrapper(pivotTable.cloneForHistory(true, false));
++			History.Add(AscCommonExcel.g_oUndoRedoWorksheet, AscCH.historyitem_Worksheet_PivotReplaceKeepRecords, sheetId,
++				null, new AscCommonExcel.UndoRedoData_PivotTableRedo(pivotTable.Get_Id(), oldPivot, newPivot));
++			pivotTable._updateCacheDataUpdateSlicersPost();
++		});
++	}, null, true);
++	return index;
++};
+ CT_CacheField.prototype.isSumSubtotal = function () {
++	if (this.formula) {
++		return true;
++	}
+ 	var sharedItems = this.getGroupOrSharedItems();
+ 	return sharedItems && false === sharedItems.containsSemiMixedTypes && true === sharedItems.containsNumber;
+ };
+diff --git a/common/Drawings/Format/Format.js b/common/Drawings/Format/Format.js
+index 9adbb32..627d287 100644
+--- a/common/Drawings/Format/Format.js
++++ b/common/Drawings/Format/Format.js
+@@ -9167,6 +9167,9 @@
+ 			if (this.EffectLst) {
+ 				oCopy.EffectLst = this.EffectLst.createDuplicate();
+ 			}
++			// SwiftOffice 2026-12-25: 3-D settings
++			oCopy.scene3d = this.scene3d;
++			oCopy.sp3d = this.sp3d;
+ 			return oCopy;
+ 		};
+ 		CEffectProperties.prototype.merge = function (effectPr) {
+diff --git a/common/Shapes/Serialize.js b/common/Shapes/Serialize.js
+index 8aa58f1..a662f4d 100644
+--- a/common/Shapes/Serialize.js
++++ b/common/Shapes/Serialize.js
+@@ -5666,14 +5666,12 @@ function BinaryPPTYLoader()
+                     break;
+                 }
+                 case 5:
+-                {
+-                    var _len = s.GetULong();
+-                    s.Skip2(_len);
+-                    break;
+-                }
+                 case 6:
+                 {
++                    // SwiftOffice 2026-12-25: 3-D settings are kept as they are stored
+                     var _len = s.GetULong();
++                    if (!spPr.effectProps) spPr.setEffectPr(new AscFormat.CEffectProperties());
++                    spPr.effectProps[5 === _at ? 'scene3d' : 'sp3d'] = s.data.slice(s.cur, s.cur + _len);
+                     s.Skip2(_len);
+                     break;
+                 }
+@@ -11947,14 +11945,12 @@ function BinaryPPTYLoader()
+                         break;
+                     }
+                     case 5:
+-                    {
+-                        var _len = s.GetULong();
+-                        s.Skip2(_len);
+-                        break;
+-                    }
+                     case 6:
+                     {
++                        // SwiftOffice 2026-12-25: 3-D settings are kept as they are stored
+                         var _len = s.GetULong();
++                        if (!spPr.effectProps) spPr.setEffectPr(new AscFormat.CEffectProperties());
++                        spPr.effectProps[5 === _at ? 'scene3d' : 'sp3d'] = s.data.slice(s.cur, s.cur + _len);
+                         s.Skip2(_len);
+                         break;
+                     }
+diff --git a/common/Shapes/SerializeWriter.js b/common/Shapes/SerializeWriter.js
+index e333c30..f4600c4 100644
+--- a/common/Shapes/SerializeWriter.js
++++ b/common/Shapes/SerializeWriter.js
+@@ -4343,6 +4343,14 @@ function CBinaryFileWriter()
+             {
+                 oThis.WriteRecord1(4, oEffectPr.EffectDag, oThis.WriteEffectDag)
+             }
++            // SwiftOffice 2026-12-25: 3-D settings
++            ['scene3d', 'sp3d'].forEach(function(name, i) {
++                if (oEffectPr[name]) {
++                    oThis.StartRecord(5 + i);
++                    oThis.WriteBuffer(oEffectPr[name], 0, oEffectPr[name].length);
++                    oThis.EndRecord();
++                }
++            });
+         }
+     };
+ 
+diff --git a/common/SmartArts/SmartArtTree.js b/common/SmartArts/SmartArtTree.js
+index d7c9f34..21b2502 100644
+--- a/common/SmartArts/SmartArtTree.js
++++ b/common/SmartArts/SmartArtTree.js
+@@ -856,6 +856,9 @@
+ 					ptLst.addToLst(ptLst.list.length, node.point);
+ 				}
+ 				let cxn;
++				if (!cxnMap[parentModelId]) {
++					cxnMap[parentModelId] = {};
++				}
+ 				if (cxnMap[parentModelId][childModelId]) {
+ 					cxn = cxnMap[parentModelId][childModelId];
+ 					delete cxnMap[parentModelId][childModelId];
+@@ -901,6 +904,10 @@
+ 	SmartArtAlgorithm.prototype.checkPresOfCxn = function(presOfNode, contentNodeId, cxnMap, cxnLst) {
+ 		const presPoint = presOfNode.presPoint;
+ 		const modelId = presPoint.getModelId();
++		// SwiftOffice 2026-12-25: a shape with nothing under it has no entry yet
++		if (!cxnMap[contentNodeId]) {
++			cxnMap[contentNodeId] = {};
++		}
+ 		if (cxnMap[contentNodeId][modelId]) {
+ 			delete cxnMap[contentNodeId][modelId];
+ 		} else {
+diff --git a/slide/Editor/Format/Timing.js b/slide/Editor/Format/Timing.js
+index eef92bb..c500f39 100644
+--- a/slide/Editor/Format/Timing.js
++++ b/slide/Editor/Format/Timing.js
+@@ -1342,6 +1342,18 @@
+ 			var fSimpleDur = this.simpleDuration.getVal();
+ 			fRelTime = (nElapsedTime - this.startTick[sDrawingId]) / fSimpleDur;
+ 			fRelTime = Math.min(1, Math.max(fRelTime, 0));
++			// SwiftOffice 2026-12-25: smooth start and end, as SMIL defines them
++			var fAccel = (oAttr.accel || 0) / 100000, fDecel = (oAttr.decel || 0) / 100000;
++			if ((fAccel > 0 || fDecel > 0) && fAccel + fDecel <= 1) {
++				var fRate = 1 / (1 - fAccel / 2 - fDecel / 2);
++				if (fRelTime < fAccel) {
++					fRelTime = fRate * fRelTime * fRelTime / (2 * fAccel);
++				} else if (fRelTime <= 1 - fDecel) {
++					fRelTime = fRate * (fRelTime - fAccel / 2);
++				} else {
++					fRelTime = 1 - fRate * (1 - fRelTime) * (1 - fRelTime) / (2 * fDecel);
++				}
++			}
+ 			if (bAutoRev) {
+ 				if (fRelTime <= 0.5) {
+ 					fRelTime *= 2;
+diff --git a/word/Editor/Paragraph/TextShaper.js b/word/Editor/Paragraph/TextShaper.js
+index fcd60ba..195a95d 100644
+--- a/word/Editor/Paragraph/TextShaper.js
++++ b/word/Editor/Paragraph/TextShaper.js
+@@ -209,6 +209,13 @@
+ 		let _nWidth = (nWidth * AscWord.lookScale(this.TextPr) + (this.Spacing / this.FontSize)) / nCodePointsCount;
+ 		if (1 === nCodePointsCount)
+ 		{
++			// SwiftOffice 2026-12-25: old-style and proportional figures, w14:numForm and w14:numSpacing
++			let figure = AscWord.qoFigure ? AscWord.qoFigure(this, this.Buffer[curIndex], nGrapheme) : null;
++			if (figure)
++			{
++				nGrapheme = figure[0];
++				_nWidth   = (nWidth * figure[1] * AscWord.lookScale(this.TextPr) + (this.Spacing / this.FontSize));
++			}
+ 			this.private_HandleItem(this.Buffer[curIndex], nGrapheme, _nWidth, this.FontSize, this.FontSlot, CODEPOINT_TYPE.BASE);
+ 		}
+ 		else

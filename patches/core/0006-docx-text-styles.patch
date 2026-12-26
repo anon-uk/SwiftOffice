@@ -1,0 +1,78 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Underline colors, emphasis marks, outline, shadow, emboss and engrave were read past, so Word files lost them.
+Test: Tests/compat/test_patches.py, sdkjs/0009-docx-text-styles.
+
+diff --git a/OOXML/Binary/Document/BinReader/BinaryReaderD.cpp b/OOXML/Binary/Document/BinReader/BinaryReaderD.cpp
+index 7b47d84..432bae4 100644
+--- a/OOXML/Binary/Document/BinReader/BinaryReaderD.cpp
++++ b/OOXML/Binary/Document/BinReader/BinaryReaderD.cpp
+@@ -939,6 +939,29 @@ int Binary_rPrReader::ReadContent(BYTE type, long length, void* poResult)
+ 			pRPr->m_oEastAsianLayout.Init();
+ 			READ2_DEF(length, res, oBinary_CommonReader2.ReadEastAsianLayout, pRPr->m_oEastAsianLayout.GetPointer());
+ 		}break;
++		case c_oSerProp_rPrType::Marks: // SwiftOffice 2026-12-25
++		{
++			std::wstring sMarks(m_oBufferedStream.GetString3(length));
++			size_t nFrom = 0;
++			while (nFrom < sMarks.length())
++			{
++				size_t nTo = sMarks.find(L';', nFrom);
++				if (std::wstring::npos == nTo) nTo = sMarks.length();
++				std::wstring sOne = sMarks.substr(nFrom, nTo - nFrom);
++				nFrom = nTo + 1;
++				size_t nEq = sOne.find(L'=');
++				if (std::wstring::npos == nEq) continue;
++				std::wstring sKey = sOne.substr(0, nEq), sVal = sOne.substr(nEq + 1);
++				if ((L"uc" == sKey || L"ut" == sKey) && !pRPr->m_oU.IsInit()) continue;
++				if (L"uc" == sKey)				{ unsigned long nColor = wcstoul(sVal.c_str(), NULL, 16); pRPr->m_oU->m_oColor.Init(); pRPr->m_oU->m_oColor->SetValue(L"auto" == sVal ? SimpleTypes::hexcolorAuto : SimpleTypes::hexcolorRGB); pRPr->m_oU->m_oColor->Set_R((nColor >> 16) & 255); pRPr->m_oU->m_oColor->Set_G((nColor >> 8) & 255); pRPr->m_oU->m_oColor->Set_B(nColor & 255); }
++				else if (L"ut" == sKey)			{ pRPr->m_oU->m_oThemeColor = sVal; }
++				else if (L"em" == sKey)			{ pRPr->m_oEm.Init(); pRPr->m_oEm->m_oVal = sVal; }
++				else if (L"outline" == sKey)	{ pRPr->m_oOutline.Init(); pRPr->m_oOutline->m_oVal.FromBool(true); }
++				else if (L"shadow" == sKey)		{ pRPr->m_oShadow.Init(); pRPr->m_oShadow->m_oVal.FromBool(true); }
++				else if (L"emboss" == sKey)		{ pRPr->m_oEmboss.Init(); pRPr->m_oEmboss->m_oVal.FromBool(true); }
++				else if (L"imprint" == sKey)	{ pRPr->m_oImprint.Init(); pRPr->m_oImprint->m_oVal.FromBool(true); }
++			}
++		}break;
+ 		default:
+ 		res = c_oSerConstants::ReadUnknown;
+ 		break;
+diff --git a/OOXML/Binary/Document/BinWriter/BinReaderWriterDefines.h b/OOXML/Binary/Document/BinWriter/BinReaderWriterDefines.h
+index a2d799f..672fe77 100644
+--- a/OOXML/Binary/Document/BinWriter/BinReaderWriterDefines.h
++++ b/OOXML/Binary/Document/BinWriter/BinReaderWriterDefines.h
+@@ -423,7 +423,8 @@ extern int g_nCurFormatVersion;
+ 		Props3d = 54,
+ 		Scene3d = 55,
+ 		Kern = 56,
+-		EastAsianLayout = 57
++		EastAsianLayout = 57,
++		Marks = 100 // SwiftOffice 2026-12-25: underline color, emphasis marks and old text effects, as text
+ 	};}
+ 	namespace c_oSerProp_EastAsianLayoute {enum c_oSerProp_EastAsianLayoute
+ 	{
+diff --git a/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp b/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
+index 0ee8b71..19dc274 100644
+--- a/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
++++ b/OOXML/Binary/Document/BinWriter/BinaryWriterD.cpp
+@@ -937,6 +937,21 @@ void Binary_rPrWriter::Write_rPr(OOX::Logic::CRunProperty* rPr)
+ 		m_oBcw.m_oStream.WriteBYTE(c_oSerPropLenType::Long);
+ 		m_oBcw.m_oStream.WriteLONG(rPr->m_oKern.get().m_oVal.get().ToHps());
+ 	}
++	// SwiftOffice 2026-12-25: these were read past, so files lost them.
++	std::wstring sMarks;
++	if (rPr->m_oU.IsInit() && rPr->m_oU->m_oColor.IsInit())				sMarks += L"uc=" + rPr->m_oU->m_oColor->ToStringNoAlpha() + L";";
++	if (rPr->m_oU.IsInit() && rPr->m_oU->m_oThemeColor.IsInit())		sMarks += L"ut=" + rPr->m_oU->m_oThemeColor->ToString() + L";";
++	if (rPr->m_oEm.IsInit() && rPr->m_oEm->m_oVal.IsInit())				sMarks += L"em=" + rPr->m_oEm->m_oVal->ToString() + L";";
++	if (rPr->m_oOutline.IsInit() && rPr->m_oOutline->m_oVal.ToBool())	sMarks += L"outline=1;";
++	if (rPr->m_oShadow.IsInit() && rPr->m_oShadow->m_oVal.ToBool())		sMarks += L"shadow=1;";
++	if (rPr->m_oEmboss.IsInit() && rPr->m_oEmboss->m_oVal.ToBool())		sMarks += L"emboss=1;";
++	if (rPr->m_oImprint.IsInit() && rPr->m_oImprint->m_oVal.ToBool())	sMarks += L"imprint=1;";
++	if (!sMarks.empty())
++	{
++		m_oBcw.m_oStream.WriteBYTE(c_oSerProp_rPrType::Marks);
++		m_oBcw.m_oStream.WriteBYTE(c_oSerPropLenType::Variable);
++		m_oBcw.m_oStream.WriteStringW(sMarks);
++	}
+ 	if (rPr->m_oEastAsianLayout.IsInit())
+ 	{
+ 		m_oBcw.m_oStream.WriteBYTE(c_oSerProp_rPrType::EastAsianLayout);

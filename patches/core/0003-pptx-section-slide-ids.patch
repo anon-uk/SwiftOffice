@@ -1,0 +1,53 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Base: ed63e94
+
+Slides are numbered 256, 257... on save, but the slide sections kept the old slide numbers and then
+pointed at slides that do not exist. Sections now get the new numbers when a file is opened. Needed
+by patches/sdkjs/0006-pptx-sections, which keeps the sections in the editor.
+
+diff --git a/OOXML/Binary/Presentation/Converter.cpp b/OOXML/Binary/Presentation/Converter.cpp
+index fe923853..6c963262 100644
+--- a/OOXML/Binary/Presentation/Converter.cpp
++++ b/OOXML/Binary/Presentation/Converter.cpp
+@@ -212,6 +212,7 @@ namespace PPTX2EditorAdvanced
+ 		}
+ 
+ 		// write all slides
++		std::map<std::wstring, std::wstring> mapSectionIds; // SwiftOffice 2026-12-25: old slide id -> id by position
+ 		for (size_t i = 0; i < presentation->sldIdLst.size(); ++i)
+ 		{
+ 			std::wstring rId = presentation->sldIdLst[i].rid.get();
+@@ -243,6 +244,8 @@ namespace PPTX2EditorAdvanced
+ 			}
+ 
+ 			LONG lCountS = (LONG)_slides.size();
++			if (presentation->sldIdLst[i].id.IsInit())
++				mapSectionIds[*presentation->sldIdLst[i].id] = std::to_wstring(256 + lCountS); // SwiftOffice 2026-12-25
+ 			pCommon->slides [pPointerS] = lCountS;
+ 			_slides.push_back(slide);
+ 
+@@ -368,6 +371,24 @@ namespace PPTX2EditorAdvanced
+ 			}
+ 		}
+ // Presentation
++		// SwiftOffice 2026-12-25: PPTXWriter numbers the slides 256, 257... on save, so sections must use those ids too,
++		// or they point at slides that do not exist.
++		if (presentation->sectionLst.IsInit())
++		{
++			for (auto& oSection : presentation->sectionLst->arSectionLst)
++			{
++				std::vector<PPTX::Logic::XmlId> arIds;
++				for (auto& oId : oSection.arSldIdLst)
++				{
++					auto pFind = oId.id.IsInit() ? mapSectionIds.find(*oId.id) : mapSectionIds.end();
++					if (pFind == mapSectionIds.end())
++						continue;
++					arIds.push_back(oId);
++					arIds.back().id = pFind->second;
++				}
++				oSection.arSldIdLst = arIds;
++			}
++		}
+ 		oBinaryWriter.StartMainRecord(NSBinPptxRW::NSMainTables::Presentation);
+ 		presentation->toPPTY(&oBinaryWriter);
+ 

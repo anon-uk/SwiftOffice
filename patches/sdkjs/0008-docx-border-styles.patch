@@ -1,0 +1,387 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Dashed, dotted, double and other border styles in Word files were saved, and drawn, as single lines.
+Test: Tests/compat/test_patches.py, sdkjs/0008-docx-border-styles.
+
+--- a/word/Editor/Styles.js
++++ b/word/Editor/Styles.js
+@@ -10542,6 +10542,8 @@
+             Border.Value = undefined;
+         else
+             Border.Value = this.Value;
++
++        Border.Type = this.Type;
+ 
+         return Border;
+     },
+@@ -10568,7 +10570,7 @@
+         if ( Math.abs( this.Space - Border.Space ) > 0.001 )
+             return false;
+ 
+-        if ( this.Value != Border.Value )
++        if ( this.Value != Border.Value || this.getValue() !== Border.getValue() )
+             return false;
+ 
+         return true;
+@@ -10624,6 +10626,7 @@
+         this.Space = Border.Space;
+         this.Size  = Border.Size;
+         this.Value = Border.Value;
++        this.Type  = Border.Type;
+ 
+         if ( undefined != Border.Color )
+             this.Color = new CDocumentColor( Border.Color.r, Border.Color.g, Border.Color.b );
+@@ -10657,7 +10660,8 @@
+ 
+         Writer.WriteDouble( this.Size );
+         Writer.WriteLong( this.Space );
+-        Writer.WriteLong( this.Value );
++        // SwiftOffice 2026-12-25: the line style goes in the upper bits, so a plain border is written as before.
++        Writer.WriteLong( this.Type > 1 && this.Value === border_Single ? this.Value | (this.Type << 8) : this.Value );
+         this.Color.Write_ToBinary( Writer );
+         if(this.Unifill)
+         {
+@@ -10690,6 +10694,12 @@
+         this.Size  = Reader.GetDouble();
+         this.Space = Reader.GetLong();
+         this.Value = Reader.GetLong();
++        this.Type = undefined;
++        if (this.Value > 0xFF)
++        {
++            this.Type  = this.Value >> 8;
++            this.Value = this.Value & 0xFF;
++        }
+         this.Color.Read_FromBinary( Reader );
+         if(Reader.GetBool())
+         {
+@@ -10741,6 +10751,9 @@
+ };
+ CDocumentBorder.prototype.setValue = function(value)
+ {
++	// SwiftOffice 2026-12-25: the line style (dashed, dotted, double and so on) used to be lost here and saved as a single line.
++	// Layout still knows only none and single; Type keeps the style for drawing and saving.
++	this.Type = value > AscWord.BorderType.single ? value : undefined;
+ 	// Пока мы работаем только с такими типами
+ 	if (value === AscWord.BorderType.nil || value === AscWord.BorderType.none)
+ 		this.Value = AscWord.BorderType.none;
+@@ -10749,7 +10762,7 @@
+ };
+ CDocumentBorder.prototype.getValue = function()
+ {
+-	return this.Value;
++	return this.Value === AscWord.BorderType.single && this.Type ? this.Type : this.Value;
+ };
+ /**
+  * Получаем рассчитанную толщину линии в зависимости от типа.
+@@ -10774,7 +10787,7 @@
+ };
+ CDocumentBorder.prototype.IsEqual = function(oBorder)
+ {
+-	if (!oBorder || this.Value !== oBorder.Value)
++	if (!oBorder || this.Value !== oBorder.Value || this.Type !== oBorder.Type)
+ 		return false;
+ 
+ 	if (this.IsNone())
+--- a/word/Editor/Paragraph.js
++++ b/word/Editor/Paragraph.js
+@@ -183,6 +183,7 @@
+ }
+ 
+ Paragraph.prototype = Object.create(CDocumentContentElementBase.prototype);
++// SwiftOffice 2026-12-25: borders are passed on to the graphics object, which draws their line style.
+ Paragraph.prototype.constructor = Paragraph;
+ 
+ Paragraph.prototype.GetType = function()
+@@ -3168,7 +3169,7 @@
+ 				let RGBA = Pr.ParaPr.Brd.Right.Get_Color(this);
+ 				pGraphics.p_color(RGBA.r, RGBA.g, RGBA.b, 255);
+ 				pGraphics.SetBorder(Pr.ParaPr.Brd.Right);
+-				pGraphics.drawVerLine(c_oAscLineDrawingRule.Right, x1 + 0.5 + Pr.ParaPr.Brd.Right.Size + Pr.ParaPr.Brd.Right.Space, this.Pages[CurPage].Y + TempTop, this.Pages[CurPage].Y + TempBottom, Pr.ParaPr.Brd.Right.Size);
++				pGraphics.drawVerLine(c_oAscLineDrawingRule.Right, x1 + 0.5 + Pr.ParaPr.Brd.Right.Size + Pr.ParaPr.Brd.Right.Space, this.Pages[CurPage].Y + TempTop, this.Pages[CurPage].Y + TempBottom, Pr.ParaPr.Brd.Right.Size, Pr.ParaPr.Brd.Right);
+ 			}
+ 
+ 			if (Pr.ParaPr.Brd.Left.Value === border_Single)
+@@ -3176,7 +3177,7 @@
+ 				let RGBA = Pr.ParaPr.Brd.Left.Get_Color(this);
+ 				pGraphics.p_color(RGBA.r, RGBA.g, RGBA.b, 255);
+ 				pGraphics.SetBorder(Pr.ParaPr.Brd.Left);
+-				pGraphics.drawVerLine(c_oAscLineDrawingRule.Left, x0 - 0.5 - Pr.ParaPr.Brd.Left.Size - Pr.ParaPr.Brd.Left.Space, this.Pages[CurPage].Y + TempTop, this.Pages[CurPage].Y + TempBottom, Pr.ParaPr.Brd.Left.Size);
++				pGraphics.drawVerLine(c_oAscLineDrawingRule.Left, x0 - 0.5 - Pr.ParaPr.Brd.Left.Size - Pr.ParaPr.Brd.Left.Space, this.Pages[CurPage].Y + TempTop, this.Pages[CurPage].Y + TempBottom, Pr.ParaPr.Brd.Left.Size, Pr.ParaPr.Brd.Left);
+ 			}
+ 		}
+ 		pGraphics.End_Command();
+@@ -3629,7 +3630,7 @@
+ 		}
+ 
+ 		if (!this.IsEmptyRange(curLine, curRange) || (isEmptyPara && 1 === rangeCount))
+-			graphics.drawHorLineExt(lineAlign, y, x0, x1, border.Size, lMW, rMW);
++			graphics.drawHorLineExt(lineAlign, y, x0, x1, border.Size, lMW, rMW, border);
+ 	}
+ 
+ 	graphics.End_Command();
+--- a/word/Editor/Table/TableDraw.js
++++ b/word/Editor/Table/TableDraw.js
+@@ -39,6 +39,7 @@
+ var c_oAscLineDrawingRule = AscCommon.c_oAscLineDrawingRule;
+ var global_MatrixTransformer = AscCommon.global_MatrixTransformer;
+ 
++// SwiftOffice 2026-12-25: borders are passed on to the graphics object, which draws their line style.
+ CTable.prototype.ReDraw = function()
+ {
+ 	if (this.Parent)
+@@ -310,20 +311,20 @@
+ 		}
+ 		if (null === X_left_old || Math.abs(X_left_new - X_left_old) < 0.001)
+ 		{
+-			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_left_new, Y_top, Y_bottom, TableBorders.Left.Size);
++			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_left_new, Y_top, Y_bottom, TableBorders.Left.Size, TableBorders.Left);
+ 		}
+ 		else
+ 		{
+ 			if (X_left_new > X_left_old)
+ 			{
+-				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_left_old, X_left_new, TableBorders.Left.Size, -TableBorders.Left.Size / 2, 0);
++				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_left_old, X_left_new, TableBorders.Left.Size, -TableBorders.Left.Size / 2, 0, TableBorders.Left);
+ 			}
+ 			else
+ 			{
+-				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Bottom, Y_top, X_left_old, X_left_new, TableBorders.Left.Size, +TableBorders.Left.Size / 2, -TableBorders.Left.Size / 2);
++				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Bottom, Y_top, X_left_old, X_left_new, TableBorders.Left.Size, +TableBorders.Left.Size / 2, -TableBorders.Left.Size / 2, TableBorders.Left);
+ 			}
+ 
+-			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_left_new, Y_top, Y_bottom, TableBorders.Left.Size);
++			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_left_new, Y_top, Y_bottom, TableBorders.Left.Size, TableBorders.Left);
+ 		}
+ 	}
+ 	else //if ( border_None === TableBorders.Left.Value )
+@@ -350,20 +351,20 @@
+ 		}
+ 		if (null === X_right_old || Math.abs(X_right_new - X_right_old) < 0.001)
+ 		{
+-			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_right_new, Y_top, Y_bottom, TableBorders.Right.Size);
++			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_right_new, Y_top, Y_bottom, TableBorders.Right.Size, TableBorders.Right);
+ 		}
+ 		else
+ 		{
+ 			if (X_right_new > X_right_old)
+ 			{
+-				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Bottom, Y_top, X_right_old, X_right_new, TableBorders.Right.Size, -TableBorders.Right.Size / 2, +TableBorders.Right.Size / 2);
++				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Bottom, Y_top, X_right_old, X_right_new, TableBorders.Right.Size, -TableBorders.Right.Size / 2, +TableBorders.Right.Size / 2, TableBorders.Right);
+ 			}
+ 			else
+ 			{
+-				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_right_old, X_right_new, TableBorders.Right.Size, +TableBorders.Right.Size / 2, 0);
++				pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_right_old, X_right_new, TableBorders.Right.Size, +TableBorders.Right.Size / 2, 0, TableBorders.Right);
+ 			}
+ 
+-			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_right_new, Y_top, Y_bottom, TableBorders.Right.Size);
++			pGraphics.drawVerLine(c_oAscLineDrawingRule.Center, X_right_new, Y_top, Y_bottom, TableBorders.Right.Size, TableBorders.Right);
+ 		}
+ 	}
+ 	else //if ( border_None === TableBorders.Right.Value )
+@@ -399,7 +400,7 @@
+ 			if (border_Single === TableBorders.Right.Value)
+ 				RightMW = +TableBorders.Right.Size / 2;
+ 
+-			pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_left_new, X_right_new, TableBorders.Top.Size, LeftMW, RightMW);
++			pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_top, X_left_new, X_right_new, TableBorders.Top.Size, LeftMW, RightMW, TableBorders.Top);
+ 		}
+ 		else //if ( border_None === TableBorders.Top.Value )
+ 		{
+@@ -427,7 +428,7 @@
+ 			if (border_Single === TableBorders.Right.Value)
+ 				RightMW = +TableBorders.Right.Size / 2;
+ 
+-			pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_bottom, X_left_new, X_right_new, TableBorders.Bottom.Size, LeftMW, RightMW);
++			pGraphics.drawHorLineExt(c_oAscLineDrawingRule.Top, Y_bottom, X_left_new, X_right_new, TableBorders.Bottom.Size, LeftMW, RightMW, TableBorders.Bottom);
+ 		}
+ 		else //if ( border_None === TableBorders.Bottom.Value )
+ 		{
+@@ -733,7 +734,7 @@
+                         {
+                             pGraphics.SetBorder(CellBorders.Left);
+                         }
+-                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Left, X_cell_start, Y, Y + RealHeight, CellBorders.Left.Size );
++                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Left, X_cell_start, Y, Y + RealHeight, CellBorders.Left.Size, CellBorders.Left );
+                     }
+                     else //if ( border_None === CellBorders.Left.Value )
+                     {
+@@ -749,7 +750,7 @@
+                         {
+                             pGraphics.SetBorder(CellBorders.Right);
+                         }
+-                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Right, X_cell_end, Y, Y + RealHeight, CellBorders.Right.Size );
++                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Right, X_cell_end, Y, Y + RealHeight, CellBorders.Right.Size, CellBorders.Right );
+                     }
+                     else //if ( border_None === CellBorders.Right.Value )
+                     {
+@@ -765,7 +766,7 @@
+                         {
+                             pGraphics.SetBorder(CellBorders.Top);
+                         }
+-                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y - CellBorders.Top.Size, X_cell_start, X_cell_end, CellBorders.Top.Size, 0, 0 );
++                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y - CellBorders.Top.Size, X_cell_start, X_cell_end, CellBorders.Top.Size, 0, 0, CellBorders.Top );
+                     }
+                     else //if ( border_None === CellBorders.Top.Value )
+                     {
+@@ -781,7 +782,7 @@
+                         {
+                             pGraphics.SetBorder(CellBorders.Bottom);
+                         }
+-                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Bottom, Y + RealHeight + CellBorders.Bottom.Size, X_cell_start, X_cell_end, CellBorders.Bottom.Size, 0, 0 );
++                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Bottom, Y + RealHeight + CellBorders.Bottom.Size, X_cell_start, X_cell_end, CellBorders.Bottom.Size, 0, 0, CellBorders.Bottom );
+                     }
+                     else //if ( border_None === CellBorders.Bottom.Value )
+                     {
+@@ -814,7 +815,7 @@
+                             {
+                                 pGraphics.SetBorder(CurBorderInfo);
+                             }
+-                            pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_start, Y0, Y1, CurBorderInfo.Size );
++                            pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_start, Y0, Y1, CurBorderInfo.Size, CurBorderInfo );
+                         }
+                         else //if ( border_None === CurBorderInfo.Value )
+                         {
+@@ -849,7 +850,7 @@
+                                 {
+                                     pGraphics.SetBorder(CurBorderInfo);
+                                 }
+-                                pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_end, Y0, Y1, CurBorderInfo.Size );
++                                pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_end, Y0, Y1, CurBorderInfo.Size, CurBorderInfo );
+                             }
+                             else //if ( border_None === CurBorderInfo.Value )
+                             {
+@@ -1020,7 +1021,7 @@
+                             {
+                                 pGraphics.SetBorder(CurBorderInfo);
+                             }
+-                            pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y, X0, X1, CurBorderInfo.Size, LeftMW, RightMW );
++                            pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y, X0, X1, CurBorderInfo.Size, LeftMW, RightMW, CurBorderInfo );
+                         }
+                         else //if ( border_None === CurBorderInfo.Value )
+                         {
+@@ -1109,7 +1110,7 @@
+                     {
+                         pGraphics.SetBorder(CellBorders.Left);
+                     }
+-                    pGraphics.drawVerLine( c_oAscLineDrawingRule.Left, X_cell_start, Y - CellBorders.Top.Size, Y + RealHeight + CellBorders.Bottom.Size, CellBorders.Left.Size );
++                    pGraphics.drawVerLine( c_oAscLineDrawingRule.Left, X_cell_start, Y - CellBorders.Top.Size, Y + RealHeight + CellBorders.Bottom.Size, CellBorders.Left.Size, CellBorders.Left );
+                 }
+                 else //if ( border_None === CellBorders.Left.Value )
+                 {
+@@ -1125,7 +1126,7 @@
+                     {
+                         pGraphics.SetBorder(CellBorders.Right);
+                     }
+-                    pGraphics.drawVerLine( c_oAscLineDrawingRule.Right, X_cell_end, Y - CellBorders.Top.Size, Y + RealHeight + CellBorders.Bottom.Size, CellBorders.Right.Size );
++                    pGraphics.drawVerLine( c_oAscLineDrawingRule.Right, X_cell_end, Y - CellBorders.Top.Size, Y + RealHeight + CellBorders.Bottom.Size, CellBorders.Right.Size, CellBorders.Right );
+                 }
+                 else //if ( border_None === CellBorders.Right.Value )
+                 {
+@@ -1142,7 +1143,7 @@
+                     {
+                         pGraphics.SetBorder(CellBorders.Top);
+                     }
+-                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y - CellBorders.Top.Size, X_cell_start, X_cell_end, CellBorders.Top.Size, 0, 0 );
++                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y - CellBorders.Top.Size, X_cell_start, X_cell_end, CellBorders.Top.Size, 0, 0, CellBorders.Top );
+                 }
+                 else //if ( border_None === CellBorders.Top.Value )
+                 {
+@@ -1158,7 +1159,7 @@
+                     {
+                         pGraphics.SetBorder(CellBorders.Bottom);
+                     }
+-                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Bottom, Y + RealHeight + CellBorders.Bottom.Size, X_cell_start, X_cell_end, CellBorders.Bottom.Size, 0, 0 );
++                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Bottom, Y + RealHeight + CellBorders.Bottom.Size, X_cell_start, X_cell_end, CellBorders.Bottom.Size, 0, 0, CellBorders.Bottom );
+                 }
+                 else //if ( border_None === CellBorders.Bottom.Value )
+                 {
+@@ -1194,7 +1195,7 @@
+                             pGraphics.SetBorder(CurBorderInfo);
+                         }
+ 
+-                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_start, Y0, Y1, CurBorderInfo.Size );
++                        pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_start, Y0, Y1, CurBorderInfo.Size, CurBorderInfo );
+                         //pGraphics._m( X_cell_start * 100, Y0 * 100 );
+                         //pGraphics._l( X_cell_start * 100, Y1 * 100 );
+ 
+@@ -1238,7 +1239,7 @@
+                                 pGraphics.SetBorder(CurBorderInfo);
+                             }
+ 
+-                            pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_end, Y0, Y1, CurBorderInfo.Size );
++                            pGraphics.drawVerLine( c_oAscLineDrawingRule.Center, X_cell_end, Y0, Y1, CurBorderInfo.Size, CurBorderInfo );
+                             //pGraphics._m( X_cell_end * 100, Y0 * 100 );
+                             //pGraphics._l( X_cell_end * 100, Y1 * 100 );
+ 
+@@ -1428,7 +1429,7 @@
+                             pGraphics.SetBorder(CurBorderInfo);
+                         }
+ 
+-                        pGraphics.drawHorLineExt( this.bPresentation ? c_oAscLineDrawingRule.Center : c_oAscLineDrawingRule.Top, Y, X0, X1, CurBorderInfo.Size, LeftMW, RightMW );
++                        pGraphics.drawHorLineExt( this.bPresentation ? c_oAscLineDrawingRule.Center : c_oAscLineDrawingRule.Top, Y, X0, X1, CurBorderInfo.Size, LeftMW, RightMW, CurBorderInfo );
+                         //pGraphics._m( X0 * 100, ( Y + CurBorderInfo.Size / 2 ) * 100 );
+                         //pGraphics._l( X1 * 100, ( Y + CurBorderInfo.Size / 2 ) * 100 );
+ 
+@@ -1473,7 +1474,7 @@
+                         if ( BorderInfo_Right.length > 0 && border_Single === BorderInfo_Right[BorderInfo_Right.length - 1].Value )
+                             RightMW = +BorderInfo_Right[BorderInfo_Right.length - 1].Size / 2;
+ 
+-                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, RightMW );
++                        pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, RightMW, BottomBorder );
+ 
+                         //var X0 = X_cell_start;
+                         //var X1 = X_cell_end;
+@@ -1529,7 +1530,7 @@
+                                 if ( BorderInfo_Right.length > 0 && border_Single === BorderInfo_Right[BorderInfo_Right.length - 1].Value )
+                                     RightMW = +BorderInfo_Right[BorderInfo_Right.length - 1].Size / 2;
+ 
+-                                pGraphics.drawHorLineExt( this.bPresentation ? c_oAscLineDrawingRule.Center : c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, RightMW );
++                                pGraphics.drawHorLineExt( this.bPresentation ? c_oAscLineDrawingRule.Center : c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, RightMW, BottomBorder );
+ 
+                                 //var X0 = X_cell_start;
+                                 //var X1 = X_cell_end;
+@@ -1576,7 +1577,7 @@
+                                     if ( 0 === Index && BorderInfo_Left.length > 0 && border_Single === BorderInfo_Left[BorderInfo_Left.length - 1].Value )
+                                         LeftMW = -BorderInfo_Left[BorderInfo_Left.length - 1].Size / 2;
+ 
+-                                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, 0 );
++                                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, LeftMW, 0, BottomBorder );
+ 
+                                     //var X0 = Page.X + this.TableSumGrid[Index + CurGridCol - 1];
+                                     //var X1 = Page.X + this.TableSumGrid[Index + CurGridCol];
+@@ -1618,7 +1619,7 @@
+                                     if ( 0 === Index && BorderInfo_Right.length > 0 && border_Single === BorderInfo_Right[BorderInfo_Right.length - 1].Value )
+                                         RightMW = +BorderInfo_Right[BorderInfo_Right.length - 1].Size / 2;
+ 
+-                                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, 0, RightMW );
++                                    pGraphics.drawHorLineExt( c_oAscLineDrawingRule.Top, Y + RealHeight, X0, X1, BottomBorder.Size, 0, RightMW, BottomBorder );
+ 
+                                     //var X0 = Page.X + this.TableSumGrid[CurGridCol + GridSpan - 2 - Index];
+                                     //var X1 = Page.X + this.TableSumGrid[CurGridCol + GridSpan - 1 - Index];
+--- a/common/Native/native_graphics.js
++++ b/common/Native/native_graphics.js
+@@ -413,9 +413,10 @@
+         this.ArrayPoints[this.ArrayPoints.length] = {x: r, y: _y2};
+     }
+ };
+-CNativeGraphics.prototype.drawVerLine = function(align, x, y, b, penW)
++// SwiftOffice 2026-12-25: the border is passed on, so its line style can be drawn.
++CNativeGraphics.prototype.drawVerLine = function(align, x, y, b, penW, border)
+ {
+-    this.Native["drawVerLine"](align, x, y, b, penW);
++    this.Native["drawVerLine"](align, x, y, b, penW, border);
+     if (false === this.GetIntegerGrid() && this.ArrayPoints != null)
+     {
+         this.ArrayPoints[this.ArrayPoints.length] = {x: x, y: y};
+@@ -423,9 +424,9 @@
+     }
+ };
+ // advanced functions for tables
+-CNativeGraphics.prototype.drawHorLineExt = function(align, y, x, r, penW, leftMW, rightMW)
++CNativeGraphics.prototype.drawHorLineExt = function(align, y, x, r, penW, leftMW, rightMW, border)
+ {
+-    this.Native["drawHorLineExt"](align, y, x, r, penW, leftMW, rightMW);
++    this.Native["drawHorLineExt"](align, y, x, r, penW, leftMW, rightMW, border);
+     if (false === this.GetIntegerGrid() && this.ArrayPoints != null)
+     {
+         this.ArrayPoints[this.ArrayPoints.length] = {x: x, y: y};

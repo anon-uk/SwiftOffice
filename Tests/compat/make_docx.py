@@ -1,0 +1,55 @@
+"""Build the Word compatibility fixture. usage: make_docx.py out.docx"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pkg import *
+from word_cases import *
+CH = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+CHART = HDR + f'<c:chartSpace xmlns:c="{CH}" xmlns:a="{A}" xmlns:r="{OD}"><c:date1904 val="0"/><c:roundedCorners val="1"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>ChartTi</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Sheet1!$A$1:$A$2</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling/><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>'
+DG = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DM = HDR + f'<dgm:dataModel xmlns:dgm="{DG}" xmlns:a="{A}"><dgm:ptLst><dgm:pt modelId="1" type="doc"><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:p/></dgm:t></dgm:pt><dgm:pt modelId="2"><dgm:prSet/><dgm:spPr/><dgm:t><a:bodyPr/><a:p><a:r><a:t>DGMTXT</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst><dgm:cxnLst><dgm:cxn modelId="3" srcId="1" destId="2" srcOrd="0" destOrd="0"/></dgm:cxnLst><dgm:bg/><dgm:whole/></dgm:dataModel>'
+LO = HDR + f'<dgm:layoutDef xmlns:dgm="{DG}" uniqueId="urn:x"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst/><dgm:layoutNode name="n"/></dgm:layoutDef>'
+QS = HDR + f'<dgm:styleDef xmlns:dgm="{DG}" uniqueId="urn:x"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst/></dgm:styleDef>'
+CS = QS.replace("styleDef", "colorsDef")
+W16 = "http://schemas.microsoft.com/office/word/"
+GUID = "{%s-2222-3333-4444-555555555555}"
+
+
+def build(path, cases=None, settings=True):
+    body = "".join(b for _, b, _ in (cases if cases is not None else C))
+    doc = HDR + f'<w:document {NS}><w:background w:color="FFEEDD"/><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="rIdHdr"/><w:headerReference w:type="even" r:id="rIdHdrE"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>'
+    first = ["writeProtection", "view", "zoom"]
+    cs = lambda d: "".join(f'<w:compatSetting w:name="{k}" w:uri="{W16[:-1]}" w:val="{v}"/>' for k, v in d.items())
+    sett = "".join(SET[k] for k in first + [k for k in SET if k not in first]) + "<w:compat>" + "".join(f"<w:{n}/>" for n in COMPAT) + cs(CSET) + "</w:compat>"
+    if not settings: sett = "<w:compat>" + cs({"compatibilityMode": 15}) + "</w:compat>"
+    def notes(k, txt): return HDR + f'<w:{k}s {NS}><w:{k} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{k}><w:{k} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{k}>' + "".join(f'<w:{k} w:id="{i}"><w:p><w:r><w:{k}Ref/></w:r>{T(txt)}</w:p></w:{k}>' for i in (2, 3)) + f"</w:{k}s>"
+    cm = lambda i, who, pid, t: f'<w:comment w:id="{i}" w:author="{who}" w:date="2024-01-02T03:0{4 + i}:05Z" w:initials="IX"><w:p w14:paraId="{pid}"><w:r><w:annotationRef/></w:r>{t}</w:p></w:comment>'
+    hdr = lambda t, extra="": HDR + f'<w:hdr {NS}>{P(T(t))}{extra}</w:hdr>'
+    wm = P('<w:r><w:pict><v:shape id="wmh" type="#_x0000_t136" style="position:absolute;width:300pt;height:80pt;rotation:315;z-index:-1;mso-position-horizontal:center" fillcolor="silver" stroked="f"><v:textpath style="font-family:&quot;Arial&quot;;font-size:1pt" string="HDRWM"/></v:shape></w:pict></w:r>')
+    item = lambda g: HDR + f'<ds:datastoreItem ds:itemID="{GUID % g}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs/></ds:datastoreItem>'
+    WM = "wordprocessingml."
+    # part, rel id, rel type, content type, data
+    L = [("styles.xml", "rIdSt", "styles", WM + "styles", STY), ("numbering.xml", "rIdNu", "numbering", WM + "numbering", NUM), ("settings.xml", "rIdSe", "settings", WM + "settings", HDR + f"<w:settings {NS}>{sett}</w:settings>"), ("theme/theme1.xml", "rIdTh", "theme", "theme", THEME),
+         ("header1.xml", "rIdHdr", "header", WM + "header", hdr("HDRTXT", wm)), ("header2.xml", "rIdHdrE", "header", WM + "header", hdr("EVENHDR")), ("footnotes.xml", "rIdFn", "footnotes", WM + "footnotes", notes("footnote", "FNOTE")), ("endnotes.xml", "rIdEn", "endnotes", WM + "endnotes", notes("endnote", "ENOTE")),
+         ("comments.xml", "rIdCm", "comments", WM + "comments", HDR + f'<w:comments {NS}>{cm(0, "AuthX", "0000000A", T("COMMTXT", "<w:b/>"))}{cm(1, "AuthY", "0000000B", T("REPLYTXT"))}</w:comments>'),
+         ("commentsExtended.xml", "rIdCe", MSR + "/2011/relationships/commentsExtended", WM + "commentsExtended", HDR + f'<w15:commentsEx xmlns:w15="{W16}2012/wordml"><w15:commentEx w15:paraId="0000000A" w15:done="1"/><w15:commentEx w15:paraId="0000000B" w15:paraIdParent="0000000A" w15:done="1"/></w15:commentsEx>'),
+         ("people.xml", "rIdPe", MSR + "/2011/relationships/people", WM + "people", HDR + f'<w15:people xmlns:w15="{W16}2012/wordml"><w15:person w15:author="AuthX"><w15:presenceInfo w15:providerId="AD" w15:userId="S::x@example"/></w15:person></w15:people>'),
+         ("commentsIds.xml", "rIdCi", MSR + "/2016/09/relationships/commentsIds", WM + "commentsIds", HDR + f'<w16cid:commentsIds xmlns:w16cid="{W16}2016/wordml/cid"><w16cid:commentId w16cid:paraId="0000000A" w16cid:durableId="11223344"/><w16cid:commentId w16cid:paraId="0000000B" w16cid:durableId="11223345"/></w16cid:commentsIds>'),
+         ("commentsExtensible.xml", "rIdCx", MSR + "/2018/08/relationships/commentsExtensible", WM + "commentsExtensible", HDR + f'<w16cex:commentsExtensible xmlns:w16cex="{W16}2018/wordml/cex"><w16cex:commentExtensible w16cex:durableId="11223344" w16cex:dateUtc="2024-01-02T02:04:05Z"/></w16cex:commentsExtensible>'),
+         ("glossary/document.xml", "rIdGl", "glossaryDocument", WM + "document.glossary", HDR + f'<w:glossaryDocument {NS}><w:docParts><w:docPart><w:docPartPr><w:name w:val="DocPartX"/><w:category><w:name w:val="General"/><w:gallery w:val="placeholder"/></w:category><w:types><w:type w:val="bbPlcHdr"/></w:types><w:behaviors><w:behavior w:val="content"/></w:behaviors><w:guid w:val="{GUID % "AAAAAAAA"}"/></w:docPartPr><w:docPartBody>{P(T("GLOSSTXT"))}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>'),
+         ("fontTable.xml", "rIdFt", "fontTable", WM + "fontTable", HDR + f'<w:fonts {NS}><w:font w:name="FontTblX"><w:altName w:val="AltFontX"/><w:panose1 w:val="020B0604020202020204"/><w:charset w:val="00"/><w:family w:val="swiss"/><w:pitch w:val="variable"/><w:sig w:usb0="E0002AFF" w:usb1="C0007843" w:usb2="00000009" w:usb3="00000000" w:csb0="000001FF" w:csb1="00000000"/><w:embedRegular r:id="rId1" w:fontKey="{GUID % "12345678"}"/></w:font></w:fonts>'),
+         ("webSettings.xml", "rIdWs", "webSettings", WM + "webSettings", HDR + f'<w:webSettings {NS}><w:divs><w:div w:id="1234"><w:marLeft w:val="0"/><w:marRight w:val="0"/><w:marTop w:val="0"/><w:marBottom w:val="0"/></w:div></w:divs></w:webSettings>'),
+         ("activeX/activeX1.xml", "rIdAx", "control", "application/vnd.ms-office.activeX+xml", f'<ax:ocx xmlns:ax="{MSR}/2006/activeX" xmlns:r="{OD}" ax:classid="{{8BD21D10-EC42-11CE-9E0D-00AA006002F3}}" ax:persistence="persistPropertyBag"/>'),
+         ("charts/chart1.xml", "rIdChart", "chart", "drawingml.chart", CHART), ("diagrams/data1.xml", "rIdDm", "diagramData", "drawingml.diagramData", DM), ("diagrams/layout1.xml", "rIdLo", "diagramLayout", "drawingml.diagramLayout", LO), ("diagrams/quickStyle1.xml", "rIdQs", "diagramQuickStyle", "drawingml.diagramStyle", QS), ("diagrams/colors1.xml", "rIdCs", "diagramColors", "drawingml.diagramColors", CS)]
+    types = {"/word/document.xml": WM + "document.main", "/customXml/itemProps1.xml": "customXmlProperties", "/customXml/itemProps2.xml": "customXmlProperties", "/docMetadata/LabelInfo.xml": "application/vnd.ms-office.classificationlabels+xml", "/word/webextensions/taskpanes.xml": "application/vnd.ms-office.webextensiontaskpanes+xml"}
+    types.update({"/word/" + p: t for p, _, _, t, _ in L}); types.update(PROPTYPES)
+    more = [("rIdImg", "image", "media/image1.png"), ("rIdSvg", "image", "media/image2.svg"), ("rIdLnk", "image", "http://img.example/pic.png", 1), ("rIdHL", "hyperlink", "http://link.example/a?b=1&amp;c=2", 1), ("rIdX1", "customXml", "../customXml/item1.xml"), ("rIdX2", "customXml", "../customXml/item2.xml"), ("rIdAlt", "aFChunk", "chunk.html"), ("rIdOle", "package", "embeddings/Book1.xlsx"), ("rIdSub", "subDocument", "sub.docx", 1)]
+    parts = {"_rels/.rels": rels([("rId1", "officeDocument", "word/document.xml")] + PROPRELS + [("rIdUi", MSR + "/2007/relationships/ui/extensibility", "customUI/customUI14.xml"), ("rIdWe", MSR + "/2011/relationships/webextensiontaskpanes", "word/webextensions/taskpanes.xml"), ("rIdLb", MSR + "/2020/02/relationships/classificationlabels", "docMetadata/LabelInfo.xml")]),
+             "word/document.xml": doc, "word/_rels/document.xml.rels": rels([(i, t, p) for p, i, t, _, _ in L] + more), "word/_rels/numbering.xml.rels": rels([("rIdImg", "image", "media/image1.png")]), "word/_rels/settings.xml.rels": rels([("rIdTpl", "attachedTemplate", "file:///C:/TplX.dotm", 1)]), "word/_rels/fontTable.xml.rels": rels([("rId1", "font", "fonts/font1.odttf")]), "word/fonts/font1.odttf": b"\0" * 64,
+             "word/media/image1.png": png(), "word/media/image2.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>', "word/chunk.html": "<html><body><p>ALTTXT</p></body></html>", "word/embeddings/Book1.xlsx": b"PK\x05\x06" + b"\0" * 18,
+             "customXml/item1.xml": '<n:a xmlns:n="urn:n">CXPARTDATA</n:a>', "customXml/_rels/item1.xml.rels": rels([("rId1", "customXmlProps", "itemProps1.xml")]), "customXml/itemProps1.xml": item("11111111"), "customXml/item2.xml": '<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"><b:Source><b:Tag>SrcX</b:Tag></b:Source></b:Sources>', "customXml/_rels/item2.xml.rels": rels([("rId1", "customXmlProps", "itemProps2.xml")]), "customXml/itemProps2.xml": item("22222222"),
+             "customUI/customUI14.xml": f'<customUI xmlns="{MSR}/2009/07/customui" onLoad="customUIX"/>', "word/webextensions/taskpanes.xml": f'<wetp:taskpanes xmlns:wetp="{MSR}/webextensions/taskpanes/2010/11"><!--WebExtX--></wetp:taskpanes>', "docMetadata/LabelInfo.xml": f'<clbl:labelList xmlns:clbl="{MSR}/2020/mipLabelMetadata"><clbl:label id="LabelInfoX"/></clbl:labelList>'}
+    parts.update({"word/" + p: d for p, _, _, _, d in L}); parts.update(PROPPARTS)
+    write(path, types, parts, {"html": "text/html", "xlsx": OX + "spreadsheetml.sheet", "odttf": OX + "obfuscatedFont"})
+
+
+if __name__ == "__main__": build(sys.argv[1])

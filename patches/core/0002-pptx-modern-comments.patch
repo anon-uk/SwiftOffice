@@ -1,0 +1,130 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE core by Ascensio System SIA (AGPL v3).
+Base: ed63e94
+
+PowerPoint 365 stores threaded comments in a new format. The editor reads only the old one, so
+replies were deleted on save, every comment got the name of the first author, and 'resolved' was
+lost. Modern comments are now turned into old-style comments when a file is opened; replies keep
+their parent, as PowerPoint 2013-2019 writes them.
+
+diff --git a/OOXML/PPTXFormat/Folder.cpp b/OOXML/PPTXFormat/Folder.cpp
+index aa2b58f6..6b7c02e8 100644
+--- a/OOXML/PPTXFormat/Folder.cpp
++++ b/OOXML/PPTXFormat/Folder.cpp
+@@ -52,6 +52,108 @@
+ 
+ namespace PPTX
+ {
++	// SwiftOffice 2026-12-25: the editor only knows the old comment format, so replies to modern (threaded) comments
++	// were dropped, every author became the first one in the list and "resolved" was lost. Turn modern comments into
++	// old ones here: replies become comments with a parent, as PowerPoint 2013-2019 writes them.
++	static std::wstring LegacyCommentDate(const nullable_string& created)
++	{
++		std::wstring sDate = created.IsInit() ? *created : L"";
++		const size_t nPoint = sDate.rfind(L'.');
++		if (nPoint != std::wstring::npos && sDate.find_first_not_of(L"0123456789Z", nPoint + 1) == std::wstring::npos)
++			sDate = sDate.substr(0, nPoint);
++		if (!sDate.empty() && sDate.back() != L'Z' && sDate.find(L'+') == std::wstring::npos)
++			sDate += L'Z';
++		return sDate;
++	}
++	static void ConvertModernComments(PPTX::Presentation& oPresentation, PPTX::FileMap& map)
++	{
++		std::map<std::wstring, size_t> mapGuidToAuthor;
++		smart_ptr<PPTX::Authors> pModern = oPresentation.Get(OOX::Presentation::FileTypes::ModernCommentAuthors).smart_dynamic_cast<PPTX::Authors>();
++		if (false == pModern.IsInit())
++			return;
++		std::vector<PPTX::Logic::CommentAuthor> arModern = pModern->m_arAuthors;
++		if (false == oPresentation.commentAuthors.IsInit() || oPresentation.commentAuthors->bModern)
++		{
++			oPresentation.commentAuthors = pModern;
++			pModern->m_arAuthors.clear();
++			pModern->bModern = false;
++		}
++		std::vector<PPTX::Logic::CommentAuthor>& arAuthors = oPresentation.commentAuthors->m_arAuthors;
++		int nMaxId = 0;
++		for (const auto& oAuthor : arAuthors)
++			nMaxId = (std::max)(nMaxId, oAuthor.idx.get_value_or(0));
++		for (auto& oAuthor : arModern)
++		{
++			if (false == oAuthor.id.IsInit())
++				continue;
++			mapGuidToAuthor[oAuthor.id->ToString()] = arAuthors.size();
++			oAuthor.bModern = false;
++			oAuthor.idx = ++nMaxId;
++			oAuthor.last_idx = 0;
++			oAuthor.clr_idx = (int)arAuthors.size();
++			oAuthor.id.reset();
++			oAuthor.userId.reset();
++			oAuthor.providerId.reset();
++			arAuthors.push_back(oAuthor);
++		}
++
++		for (auto& oPair : map.m_map)
++		{
++			smart_ptr<PPTX::Comments> pComments = oPair.second.smart_dynamic_cast<PPTX::Comments>();
++			if (false == pComments.IsInit() || false == pComments->bModern)
++				continue;
++
++			std::vector<PPTX::Logic::Comment> arLegacy;
++			auto fAdd = [&](const nullable<SimpleTypes::CGuid>& authorId, const nullable_string& created, const nullable_string& status, const nullable<PPTX::Logic::TxBody>& txBody,
++				const PPTX::Logic::Comment& oThread, const PPTX::Logic::Comment* pParent)
++			{
++				arLegacy.emplace_back();
++				PPTX::Logic::Comment& oNew = arLegacy.back();
++				oNew.authorIdx = 0;
++				oNew.idx = 1;
++				auto pFind = authorId.IsInit() ? mapGuidToAuthor.find(authorId->ToString()) : mapGuidToAuthor.end();
++				if (pFind != mapGuidToAuthor.end())
++				{
++					PPTX::Logic::CommentAuthor& oAuthor = arAuthors[pFind->second];
++					oAuthor.last_idx = *oAuthor.last_idx + 1;
++					oNew.authorIdx = *oAuthor.idx;
++					oNew.idx = *oAuthor.last_idx;
++				}
++				oNew.dt = LegacyCommentDate(created);
++				oNew.pos_x = oThread.pos_x.get_value_or(0);
++				oNew.pos_y = oThread.pos_y.get_value_or(0);
++				std::wstring sText = txBody.IsInit() ? txBody->GetText(true) : L"";
++				while (!sText.empty() && (sText.back() == L'\n' || sText.back() == L'\r'))
++					sText.pop_back();
++				oNew.text = sText;
++				if (pParent)
++				{
++					oNew.parentAuthorId = *pParent->authorIdx;
++					oNew.parentCommentId = *pParent->idx;
++				}
++				const bool bSolved = status.IsInit() && (*status == L"resolved" || *status == L"closed");
++				oNew.additional_data = std::wstring(bSolved ? L"teamlab_data:2;1;1;4;38;{" : L"teamlab_data:4;38;{") + XmlUtils::GenerateGuid() + L"};";
++			};
++			for (const auto& oComment : pComments->m_arComments)
++			{
++				fAdd(oComment.authorId, oComment.created, oComment.status, oComment.txBody, oComment, NULL);
++				if (oComment.replyLst.IsInit())
++				{
++					const PPTX::Logic::Comment oParent = arLegacy.back();
++					for (const auto& oReply : oComment.replyLst->m_arReply)
++					{
++						nullable<SimpleTypes::CGuid> oReplyAuthor;
++						if (oReply.authorId.IsInit())
++							oReplyAuthor = *oReply.authorId;
++						fAdd(oReplyAuthor, oReply.created, oReply.status, oReply.txBody, oComment, &oParent);
++					}
++				}
++			}
++			pComments->m_arComments = arLegacy;
++			pComments->bModern = false;
++		}
++	}
++
+ 	Document::Document() : FileContainer(this)
+ 	{		
+ 	}
+@@ -92,6 +194,8 @@ namespace PPTX
+ 				_presentation->m_pJsaProject = _presentation->Get(OOX::FileTypes::JsaProject).smart_dynamic_cast<OOX::JsaProject>();
+ 			}
+ 			_presentation->comments = _presentation->Get(OOX::Presentation::FileTypes::SlideComments).smart_dynamic_cast<PPTX::Comments>();
++
++			ConvertModernComments(*_presentation, map); // SwiftOffice 2026-12-25
+ 		}
+ 
+         for (std::map<std::wstring, smart_ptr<OOX::File>>::const_iterator pPair = map.m_map.begin(); pPair != map.m_map.end(); ++pPair)

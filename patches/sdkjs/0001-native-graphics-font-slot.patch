@@ -1,0 +1,52 @@
+SwiftOffice modification, 2026-12-25, of ONLYOFFICE sdkjs by Ascensio System SIA (AGPL v3).
+Base: 9d21388
+
+CNativeGraphics.SetFontSlot compared the font slot with 0, 1, 2, 3, but the slots are the bit values
+1 (ASCII), 2 (East Asian), 4 (complex script) and 8 (high ANSI). Everything drawn code point by code
+point (list numbers, footnote marks, line numbers and similar) used the wrong font: ASCII in the
+East Asian font, East Asian text in the complex script font.
+
+diff --git a/common/Native/native_graphics.js b/common/Native/native_graphics.js
+index 8ba30b7..5bc6612 100644
+--- a/common/Native/native_graphics.js
++++ b/common/Native/native_graphics.js
+@@ -270,9 +270,11 @@ CNativeGraphics.prototype.SetFontInternal = function(name, size, style)
+ CNativeGraphics.prototype.SetFontSlot = function(slot, fontSizeKoef)
+ {
+     var _lastFont = {FontFamily : {Name : "Arial", Index : -1}, FontSize : 16, Italic : true, Bold : true};
++    // SwiftOffice 2026-12-25: the slots are the bit values 1, 2, 4 and 8 (word/Editor/Paragraph/Run/FontClassification.js).
++    // The old 0, 1, 2, 3 drew ASCII text in the East Asian font and East Asian text in the complex script font.
+     switch(slot)
+     {
+-        case 0: // fontslot_ASCII
++        case 0x01: // fontslot_ASCII
+         {
+             _lastFont.FontFamily.Name = this.m_oGrFonts.Ascii.Name;
+             _lastFont.FontSize = this.m_oTextPr.FontSize;
+@@ -280,7 +282,7 @@ CNativeGraphics.prototype.SetFontSlot = function(slot, fontSizeKoef)
+             _lastFont.Italic   = this.m_oTextPr.Italic;
+             break;
+         }
+-        case 1: // fontslot_EastAsia
++        case 0x02: // fontslot_EastAsia // SwiftOffice 2026-12-25
+         {
+               _lastFont.FontFamily.Name = this.m_oGrFonts.EastAsia.Name;
+               _lastFont.FontSize = this.m_oTextPr.FontSize;
+@@ -288,7 +290,7 @@ CNativeGraphics.prototype.SetFontSlot = function(slot, fontSizeKoef)
+               _lastFont.Italic   = this.m_oTextPr.Italic;
+               break;
+         }
+-        case 2: // fontslot_CS
++        case 0x04: // fontslot_CS // SwiftOffice 2026-12-25
+         {
+             _lastFont.FontFamily.Name = this.m_oGrFonts.CS.Name;
+             _lastFont.FontSize = this.m_oTextPr.FontSizeCS;
+@@ -296,7 +298,7 @@ CNativeGraphics.prototype.SetFontSlot = function(slot, fontSizeKoef)
+             _lastFont.Italic   = this.m_oTextPr.ItalicCS;
+             break;
+         }
+-        case 3: // fontslot_HAnsi
++        case 0x08: // fontslot_HAnsi // SwiftOffice 2026-12-25
+         default:
+         {
+             _lastFont.FontFamily.Name = this.m_oGrFonts.HAnsi.Name;
