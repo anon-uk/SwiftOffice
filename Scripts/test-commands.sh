@@ -1,10 +1,47 @@
 #!/bin/zsh
-# Run every command against each kind of document, four processes at a time.
-ROOT="${0:A:h:h}"; T=$(mktemp -d); typeset -a pids
-for k in document:docx spreadsheet:xlsx presentation:pptx; do n=${k%:*}; cat "$ROOT/Tests/commands/common.js" "$ROOT/Tests/commands/$n.js" > "$T/$n.js"
-  QO_EVAL="$T/$n.js" "$ROOT/Scripts/probe.sh" "$ROOT/Tests/fixtures/sample.${k#*:}" > "$T/$n.txt" 2>&1 & pids+=($!); done
-# Slides made from a layout, for the outline.
-cat "$ROOT/Tests/commands/common.js" "$ROOT/Tests/commands/outline.js" > "$T/outline.js"; B=$(find "$ROOT/.build/package" "$ROOT/.build/test" -name blank.pptx 2>/dev/null | head -1); [[ -n "$B" ]] && { QO_OUT="$T/outline" QO_EVAL="$T/outline.js" "$ROOT/Scripts/probe.sh" "$B" > "$T/outline.txt" 2>&1 & pids+=($!); }
-wait $pids; cat "$T"/*.txt
-# Everything above ends in one saved file for each kind. Each has to open again here.
-for e in docx xlsx pptx; do (QO_OUT="$T/again" "$ROOT/Scripts/probe.sh" "$ROOT/.build/pages/saved-sample.$e" > "$T/again-$e" 2>&1; if grep -q "xception" "$T/again-$e" || ! grep -q "laid out" "$T/again-$e"; then echo "THREW  the saved $e does not open again: $(grep xception "$T/again-$e" | head -1 | cut -c1-200)"; else echo "  reopened saved $e"; fi) & done; wait
+# Run the four command suites, then reopen only the files produced by this run.
+set -u
+ROOT="${0:A:h:h}"
+T=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$T"' EXIT
+export PYTHONDONTWRITEBYTECODE=1
+if ! python3 "$ROOT/Scripts/make-templates.py" "$T/templates"; then
+  echo "FAILED generating outline template" >&2
+  exit 1
+fi
+typeset -a names pids
+names=(document spreadsheet presentation outline)
+for n in "${names[@]}"; do
+  case "$n" in
+    document) input="$ROOT/Tests/fixtures/sample.docx" ;;
+    spreadsheet) input="$ROOT/Tests/fixtures/sample.xlsx" ;;
+    presentation) input="$ROOT/Tests/fixtures/sample.pptx" ;;
+    outline) input="$T/templates/blank.pptx" ;;
+  esac
+  mkdir -p "$T/$n" || exit 1
+  cat "$ROOT/Tests/commands/common.js" "$ROOT/Tests/commands/$n.js" > "$T/$n.js" || exit 1
+  QO_OUT="$T/$n" QO_EVAL="$T/$n.js" "$ROOT/Scripts/probe.sh" "$input" > "$T/$n.log" 2>&1 &
+  pids+=($!)
+done
+rc=0
+for i in {1..4}; do
+  n=${names[$i]}
+  if ! wait ${pids[$i]}; then echo "FAILED $n probe exited unsuccessfully"; rc=1; fi
+  cat "$T/$n.log"
+  if ! grep -Eq '^[[:space:]]*eval: [1-9][0-9]* commands, 0 problems[[:space:]]*$' "$T/$n.log"; then
+    echo "FAILED $n command assertions or missing summary"; rc=1
+  fi
+done
+for entry in document:docx spreadsheet:xlsx presentation:pptx outline:pptx; do
+  n=${entry%:*}; e=${entry#*:}; base=sample; [[ "$n" == outline ]] && base=blank
+  saved="$T/$n/saved-$base.$e"
+  if [[ ! -s "$saved" ]]; then echo "FAILED $n saved file missing"; rc=1; continue; fi
+  mkdir -p "$T/reopen-$n" || exit 1
+  if env -u QO_EVAL QO_OUT="$T/reopen-$n" "$ROOT/Scripts/probe.sh" "$saved" > "$T/reopen-$n.log" 2>&1 && grep -q 'laid out' "$T/reopen-$n.log" && ! grep -Eqi 'exception|FAILED' "$T/reopen-$n.log"; then
+    echo "  reopened $n saved $e"
+  else
+    echo "FAILED $n saved $e does not reopen"
+    cat "$T/reopen-$n.log"; rc=1
+  fi
+done
+exit $rc

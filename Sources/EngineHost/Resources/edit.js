@@ -115,7 +115,7 @@
 		table: function (v) { api().put_Table(v[0], v[1]); },
 		addSlide: function () { api().AddSlide(); },
 		deleteSlide: function () { api().DeleteSlide(); },
-		duplicateSlide: function () { api().DublicateSlide(); }
+		duplicateSlide: function () { var d = doc(), n = d.Slides.length, i = d.CurPage; api().DublicateSlide(); if (d.Slides.length > n && d.CurPage === i && g.__qoGoto) g.__qoGoto(i + d.Slides.length - n); }
 	};
 	var cellReady = false;
 	g.__qoAddCommands = function (more) { if (isCell && !cellReady) { g.__qoCellCommands(commands); cellReady = true; } for (var n in more) commands[n] = more[n]; };

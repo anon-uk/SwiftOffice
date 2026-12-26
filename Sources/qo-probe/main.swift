@@ -2,6 +2,7 @@ import EngineHost
 import Foundation
 import CoreGraphics
 import ImageIO
+import IOSurface
 import PageRender
 
 setvbuf(stdout, nil, _IONBF, 0)
@@ -55,7 +56,7 @@ for a in args {
             let res = PageResources(); res.mediaDirectory = folder
             let gpu = try GPU()
             let atlas = gpu.makeAtlas()
-            for i in 0..<min(pages, 3) {
+            for i in 0..<max(0, min(pages, env["QO_PAGES"].flatMap(Int.init) ?? 3)) {
                 var list: DisplayList!
                 let t = try ms { list = try host.page(i) }
                 if let dump = env["QO_DUMP"] {
@@ -69,6 +70,33 @@ for a in args {
                 var metal: CGImage?
                 let draw = ms { metal = scene.snapshot(gpu) }
                 let reference = CGPageCanvas.snapshot(list, res, scale: scale)
+                if env["QO_SURFACE_TEST"] != nil {
+                    // Verify that the actual IOSurface render target contains the same BGRA pixels
+                    // as the established Metal snapshot path, including row-padding handling.
+                    let box = CGRect(x: 0, y: 0, width: list.width, height: list.height)
+                    guard let metal, let pixels = metal.dataProvider?.data as Data?,
+                          let surface = scene.render(gpu, box: box),
+                          surface.width == metal.width, surface.height == metal.height else {
+                        print("  FAILED IOSurface render or dimensions"); failed = true; continue
+                    }
+                    let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
+                    guard IOSurfaceLock(ref, .readOnly, nil) == 0 else { print("  FAILED IOSurface lock"); failed = true; continue }
+                    let base = IOSurfaceGetBaseAddress(ref), stride = IOSurfaceGetBytesPerRow(ref), row = metal.width * 4
+                    var different = 0, nonWhite = 0
+                    pixels.withUnsafeBytes { source in
+                        guard let src = source.baseAddress else { different = 1; return }
+                        for y in 0..<metal.height {
+                            if memcmp(src.advanced(by: y * metal.bytesPerRow), base.advanced(by: y * stride), row) != 0 { different += 1 }
+                            let p = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)
+                            for x in 0..<metal.width where p[x * 4] < 250 || p[x * 4 + 1] < 250 || p[x * 4 + 2] < 250 { nonWhite += 1 }
+                        }
+                    }
+                    IOSurfaceUnlock(ref, .readOnly, nil)
+                    let valid = different == 0 && nonWhite > 0
+                    print("  \(valid ? "ok" : "FAILED") IOSurface parity, \(different) different rows, \(nonWhite) nonwhite pixels")
+                    if !valid { failed = true }
+                    if scene.render(gpu, box: CGRect(x: 0, y: 0, width: 0, height: 10)) != nil { print("  FAILED invalid surface size"); failed = true }
+                }
                 print("  page \(i + 1): \(Int(list.width))x\(Int(list.height)) mm, \(list.ops.count) values; record \(t) ms, GPU build \(build) ms, GPU draw \(draw) ms")
                 if let out {
                     for (kind, img) in [("gpu", metal), ("cg", reference)] {

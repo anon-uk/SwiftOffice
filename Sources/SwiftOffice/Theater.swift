@@ -5,11 +5,11 @@ import QuartzCore
 final class Theater {
     static let kinds: Set<Int> = [14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49]
     let root = CALayer()
-    private let type: Int, option: Int, w: CGFloat, h: CGFloat, old: CGImage, new: CGImage
+    private let type: Int, option: Int, w: CGFloat, h: CGFloat, old: Any, new: Any
     private var a: [CALayer] = [], b: [CALayer] = [], shade = CALayer(), spots: [(x: CGFloat, y: CGFloat, r: CGFloat)] = []
     private var mid: CGPoint { CGPoint(x: w / 2, y: h / 2) }
 
-    init(_ type: Int, _ option: Int, _ size: CGSize, old: CGImage, new: CGImage) {
+    init(_ type: Int, _ option: Int, _ size: CGSize, old: Any, new: Any) {
         self.type = type; self.option = option; w = size.width; h = size.height; self.old = old; self.new = new
         root.frame = CGRect(origin: .zero, size: size); root.backgroundColor = .black; root.masksToBounds = true; var p = CATransform3DIdentity; p.m34 = -1 / (w * 1.5); root.sublayerTransform = p
         switch type {
@@ -34,18 +34,18 @@ final class Theater {
         // Numbers that look random but are the same every time.
         var s = UInt64(987654321); func r() -> CGFloat { s = s &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(s >> 40) / CGFloat(1 << 24) }; spots = (0..<max(a.count, b.count)).map { _ in (r(), r(), r()) }
     }
-    private func card(_ i: CGImage) -> CALayer { let l = CALayer(); l.contents = i; l.bounds = CGRect(x: 0, y: 0, width: w, height: h); l.position = mid; l.isDoubleSided = true; root.addSublayer(l); return l }
+    private func card(_ i: Any) -> CALayer { let l = CALayer(); l.contents = i; l.bounds = CGRect(x: 0, y: 0, width: w, height: h); l.position = mid; l.isDoubleSided = true; root.addSublayer(l); return l }
     /// A piece of a picture where it belongs. `r` is in parts of the slide, measured from the bottom left.
-    private func part(_ i: CGImage, _ r: CGRect) -> CALayer { let l = CALayer(); l.contents = i; l.contentsRect = r; l.bounds = CGRect(x: 0, y: 0, width: r.width * w + 0.6, height: r.height * h + 0.6); l.position = CGPoint(x: r.midX * w, y: r.midY * h); return l }
-    private func tiles(_ i: CGImage, _ c: Int, _ n: Int) -> [CALayer] { (0..<(c * n)).map { k in let l = part(i, CGRect(x: CGFloat(k % c) / CGFloat(c), y: CGFloat(k / c) / CGFloat(n), width: 1 / CGFloat(c), height: 1 / CGFloat(n))); root.addSublayer(l); return l } }
+    private func part(_ i: Any, _ r: CGRect) -> CALayer { let l = CALayer(); l.contents = i; l.contentsRect = r; l.bounds = CGRect(x: 0, y: 0, width: r.width * w + 0.6, height: r.height * h + 0.6); l.position = CGPoint(x: r.midX * w, y: r.midY * h); return l }
+    private func tiles(_ i: Any, _ c: Int, _ n: Int) -> [CALayer] { (0..<(c * n)).map { k in let l = part(i, CGRect(x: CGFloat(k % c) / CGFloat(c), y: CGFloat(k / c) / CGFloat(n), width: 1 / CGFloat(c), height: 1 / CGFloat(n))); root.addSublayer(l); return l } }
     private func cut(_ l: CALayer, _ p: [CGPoint]) { let m = CAShapeLayer(), q = CGMutablePath(); q.addLines(between: p.map { CGPoint(x: $0.x * l.bounds.width, y: $0.y * l.bounds.height) }); q.closeSubpath(); m.path = q; l.mask = m }
     private func grown(_ l: CALayer, _ k: CGFloat) { // a larger piece, so shapes with corners still cover the slide
         let r = l.contentsRect, x = r.width * (k - 1) / 2, y = r.height * (k - 1) / 2; l.contentsRect = r.insetBy(dx: -x, dy: -y); l.bounds.size = CGSize(width: l.bounds.width * k, height: l.bounds.height * k) }
     private func hexagon(_ l: CALayer) { grown(l, 1.5); cut(l, [.init(x: 0.5, y: 1), .init(x: 1, y: 0.75), .init(x: 1, y: 0.25), .init(x: 0.5, y: 0), .init(x: 0, y: 0.25), .init(x: 0, y: 0.75)]) }
     private func diamond(_ l: CALayer) { grown(l, 1.9); cut(l, [.init(x: 0.5, y: 1), .init(x: 1, y: 0.5), .init(x: 0.5, y: 0), .init(x: 0, y: 0.5)]) }
-    private func shards(_ i: CGImage) -> [CALayer] { (tiles(i, 9, 6) + tiles(i, 9, 6)).enumerated().map { k, l in let up = k < 54, flip = (k % 54) % 2 == 0; cut(l, up ? (flip ? [.init(x: 0, y: 0), .init(x: 1, y: 0), .init(x: 0, y: 1)] : [.init(x: 0, y: 0), .init(x: 1, y: 0), .init(x: 1, y: 1)]) : (flip ? [.init(x: 1, y: 1), .init(x: 1, y: 0), .init(x: 0, y: 1)] : [.init(x: 0, y: 1), .init(x: 0, y: 0), .init(x: 1, y: 1)])); return l } }
+    private func shards(_ i: Any) -> [CALayer] { (tiles(i, 9, 6) + tiles(i, 9, 6)).enumerated().map { k, l in let up = k < 54, flip = (k % 54) % 2 == 0; cut(l, up ? (flip ? [.init(x: 0, y: 0), .init(x: 1, y: 0), .init(x: 0, y: 1)] : [.init(x: 0, y: 0), .init(x: 1, y: 0), .init(x: 1, y: 1)]) : (flip ? [.init(x: 1, y: 1), .init(x: 1, y: 0), .init(x: 0, y: 1)] : [.init(x: 0, y: 1), .init(x: 0, y: 0), .init(x: 1, y: 1)])); return l } }
     /// Strips hinged one to the next, so that turning each a little bends the whole sheet.
-    private func chain(_ i: CGImage, _ from: CGFloat, _ to: CGFloat, _ n: Int) -> [CALayer] {
+    private func chain(_ i: Any, _ from: CGFloat, _ to: CGFloat, _ n: Int) -> [CALayer] {
         let s = (to - from) / CGFloat(n); var up: CALayer = root, out: [CALayer] = []
         for k in 0..<n { let hinge = CATransformLayer(); hinge.anchorPoint = CGPoint(x: 0, y: 0.5); hinge.bounds = CGRect(x: 0, y: 0, width: s * w, height: h); hinge.position = CGPoint(x: k == 0 ? from * w : s * w, y: h / 2)
             let f = part(i, CGRect(x: from + s * CGFloat(k), y: 0, width: s, height: 1)); f.position = CGPoint(x: s * w / 2, y: h / 2); hinge.addSublayer(f); let back = CALayer(); back.frame = f.frame; back.backgroundColor = NSColor(white: 0.86, alpha: 1).cgColor; back.zPosition = -0.4; hinge.addSublayer(back); up.addSublayer(hinge); up = hinge; out.append(hinge) }

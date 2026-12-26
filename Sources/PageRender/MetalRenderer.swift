@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreText
 import EngineHost
+import IOSurface
 import Metal
 import simd
 
@@ -190,10 +191,10 @@ public final class PageScene: PageCanvas {
     static let maxRamps = 256
 
     /// `scale` is device pixels per millimetre.
-    public init(_ list: DisplayList, gpu: GPU, atlas: GlyphAtlas, resources: PageResources, scale: CGFloat) {
+    public init(_ list: DisplayList, gpu: GPU, atlas: GlyphAtlas, resources: PageResources, scale: CGFloat, paper: Bool = true) {
         self.gpu = gpu; self.atlas = atlas; res = resources; self.scale = scale
         size = CGSize(width: (list.width * scale).rounded(), height: (list.height * scale).rounded())
-        quad(CGRect(origin: .zero, size: size), SIMD4(1, 1, 1, 1))
+        if paper { quad(CGRect(origin: .zero, size: size), SIMD4(1, 1, 1, 1)) }
         list.draw(on: self, resources)
         if !verts.isEmpty { buffer = gpu.device.makeBuffer(bytes: verts, length: verts.count * MemoryLayout<Vertex>.stride) }
         if !ramps.isEmpty {
@@ -379,7 +380,7 @@ public final class PageScene: PageCanvas {
     // MARK: drawing
     /// Draws the page with its top left corner at `origin`, in device pixels.
     /// `clip` limits drawing to part of the viewport, for example one pane of a frozen sheet.
-    public func encode(_ e: MTLRenderCommandEncoder, origin: CGPoint, viewport: CGSize, clip pane: CGRect? = nil) {
+    public func encode(_ e: MTLRenderCommandEncoder, origin: CGPoint, viewport: CGSize, clip pane: CGRect? = nil, unbound: Bool = false) {
         guard let buffer else { return }
         var u = (SIMD2(Float(origin.x.rounded()), Float(origin.y.rounded())), SIMD2(Float(viewport.width), Float(viewport.height)))
         e.setVertexBuffer(buffer, offset: 0, index: 0)
@@ -389,6 +390,8 @@ public final class PageScene: PageCanvas {
         let whole = CGRect(origin: .zero, size: viewport), bounds = pane.map { $0.intersection(whole).integral } ?? whole
         guard !bounds.isNull else { return }
         func clip(_ r: CGRect?) -> Bool {
+            // An object on a slide of a show may reach past the edge and come in from there.
+            if r == nil, unbound { e.setScissorRect(MTLScissorRect(x: 0, y: 0, width: Int(viewport.width), height: Int(viewport.height))); return true }
             let d = (r ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x.rounded(), dy: origin.y.rounded()).intersection(bounds)
             guard !d.isNull, d.width >= 1, d.height >= 1 else { return false }
             e.setScissorRect(MTLScissorRect(x: Int(d.minX), y: Int(d.minY), width: Int(d.width), height: Int(d.height)))
@@ -424,6 +427,22 @@ public final class PageScene: PageCanvas {
         p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = clear; p.colorAttachments[0].storeAction = .multisampleResolve
         p.stencilAttachment.texture = transient(.stencil8); p.stencilAttachment.loadAction = .clear; p.stencilAttachment.storeAction = .dontCare
         return p
+    }
+
+    /// Memory that Core Animation can show without copying it.
+    public static func surface(_ w: Int, _ h: Int) -> IOSurface? {
+        guard w > 0, h > 0, w <= 16384, h <= 16384, let s = IOSurface(properties: [.width: w, .height: h, .bytesPerElement: 4, .pixelFormat: UInt32(0x42475241)]) else { return nil }
+        if let c = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() { IOSurfaceSetValue(unsafeBitCast(s, to: IOSurfaceRef.self), "IOSurfaceColorSpace" as CFString, c) }; return s
+    }
+    /// Draws the part `box` (millimetres) of the page into memory the screen can show, on the graphics chip. Clear where nothing is drawn.
+    public func render(_ gpu: GPU, box: CGRect, into given: IOSurface? = nil) -> IOSurface? {
+        let width = (box.width * scale).rounded(), height = (box.height * scale).rounded()
+        guard width.isFinite, height.isFinite, width > 0, height > 0, width <= 16384, height <= 16384 else { return nil }
+        let w = Int(width), h = Int(height)
+        guard let s = (given.flatMap { $0.width == w && $0.height == h ? $0 : nil }) ?? Self.surface(w, h) else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: GPU.format, width: s.width, height: s.height, mipmapped: false); d.usage = [.renderTarget, .shaderRead]
+        guard let t = gpu.device.makeTexture(descriptor: d, iosurface: unsafeBitCast(s, to: IOSurfaceRef.self), plane: 0), let cb = gpu.queue.makeCommandBuffer(), let e = cb.makeRenderCommandEncoder(descriptor: Self.pass(gpu, into: t, clear: MTLClearColor())) else { return nil }
+        let full = CGRect(origin: .zero, size: CGSize(width: s.width, height: s.height)); encode(e, origin: CGPoint(x: -box.minX * scale, y: -box.minY * scale), viewport: full.size, unbound: true); e.endEncoding(); cb.commit(); cb.waitUntilCompleted(); return cb.status == .completed ? s : nil
     }
 
     /// Draws the page off screen, for tests and thumbnails.

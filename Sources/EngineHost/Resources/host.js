@@ -156,12 +156,13 @@
 
 		sendPen: function () { var p = this.pen; this.emit(OP.pen, p.r, p.g, p.b, p.a * this.alpha, p.w, p.join); },
 		sendBrush: function () { var b = this.br; this.emit(OP.brush, b.r, b.g, b.b, b.a * this.alpha); },
-		p_color: function (r, g, b, a) { var p = this.pen; p.r = r; p.g = g; p.b = b; p.a = a; this.sendPen(); },
+		// `ink`, when set, is the color everything is drawn in: text whose color an animation changes.
+		p_color: function (r, g, b, a) { if (this.ink) { r = this.ink[0]; g = this.ink[1]; b = this.ink[2]; } var p = this.pen; p.r = r; p.g = g; p.b = b; p.a = a; this.sendPen(); },
 		p_width: function (w) { this.pen.w = w / 1000; this.sendPen(); },
 		p_dash: function (d) { d = d || []; this.emit.apply(this, [OP.dash, d.length].concat(Array.from(d))); },
 		put_LineJoin: function (j) { this.pen.join = j; this.sendPen(); }, get_LineJoin: function () { return this.pen.join; },
 		GetlineWidth: function () { return this.pen.w; },
-		b_color1: function (r, g, b, a) { this.br = { r: r, g: g, b: b, a: a }; this.sendBrush(); }, b_color2: function () {},
+		b_color1: function (r, g, b, a) { if (this.ink) { r = this.ink[0]; g = this.ink[1]; b = this.ink[2]; } this.br = { r: r, g: g, b: b, a: a }; this.sendBrush(); }, b_color2: function () {},
 		GetPenColor: function () { var p = this.pen; return { R: p.r, G: p.g, B: p.b, A: p.a }; },
 		GetBrushColor: function () { var b = this.br; return { R: b.r, G: b.g, B: b.b, A: b.a }; },
 		put_GlobalAlpha: function (on, a) { this.alpha = on ? a : 1; this.sendPen(); this.sendBrush(); },

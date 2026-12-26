@@ -31,6 +31,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--assistant"), CommandLine.argu
     }
     exit(0)
 }
+if let i = CommandLine.arguments.firstIndex(of: "--stage-regression"), CommandLine.arguments.count > i + 1 {
+    Prefs.register(); app.setActivationPolicy(.accessory); setvbuf(stdout, nil, _IONBF, 0)
+    do { exit(try StageRegression.run(URL(fileURLWithPath: CommandLine.arguments[i + 1])) ? 0 : 1) } catch { print("FAILED", error); exit(1) }
+}
 if let i = CommandLine.arguments.firstIndex(of: "--checks"), CommandLine.arguments.count > i + 2 {
     Prefs.register(); app.setActivationPolicy(.accessory); setvbuf(stdout, nil, _IONBF, 0)
     do { exit(try Checks.run(URL(fileURLWithPath: CommandLine.arguments[i + 1]), CommandLine.arguments[(i + 2)...].map { URL(fileURLWithPath: $0) }) == 0 ? 0 : 1) } catch { print("FAILED", error); exit(1) }

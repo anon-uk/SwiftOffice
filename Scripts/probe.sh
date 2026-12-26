@@ -5,7 +5,7 @@ export QO_CONVERT="$ROOT/.build/converter/qo-convert" QO_FONTS="$ROOT/Sources/Sw
 export QO_FONT_CACHE="$ROOT/.build/fonts.plist"
 mkdir -p "$QO_OUT"
 T=$(mktemp -d); typeset -a pids; i=0; rc=0
-for a in "$@"; do i=$((i+1)); "$ROOT/.build/release/qo-probe" "$a" > "$T/$i" 2>&1 & pids+=($!); done
+for a in "$@"; do i=$((i+1)); "${QO_PROBE:-$ROOT/.build/release/qo-probe}" "$a" > "$T/$i" 2>&1 & pids+=($!); done
 for p in $pids; do wait $p || rc=1; done
 for n in {1..$i}; do cat "$T/$n"; done
 exit $rc

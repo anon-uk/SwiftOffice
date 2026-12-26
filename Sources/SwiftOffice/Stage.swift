@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import EngineHost
 import PageRender
 import QuartzCore
@@ -84,7 +85,9 @@ final class Stage: NSView {
     func step() { tick() }
     /// Nothing has moved for a few frames and no slide is coming in.
     var settled: Bool { entering == nil && still > 2 }
-    private func now() -> Double { clock?() ?? CACurrentMediaTime() }
+    /// In a frame, the moment it will be on the screen. Taking the clock instead would make the steps uneven, by as much as the frame was late to start.
+    private func now() -> Double { clock?() ?? moment ?? CACurrentMediaTime() }
+    private var moment: Double?, fresh = false
     private func quiet(_ run: () -> Void) { CATransaction.begin(); CATransaction.setDisableActions(true); run(); CATransaction.commit() }
 
     /// After the window changes size the slide is drawn again at the new size, as it stood.
@@ -95,18 +98,24 @@ final class Stage: NSView {
     @objc private func refit() { guard let p = page else { return }; let done = finished && p.info.animated; show(p.index, animated: false, finished: done) }
 
     // MARK: getting a slide ready
-    private func picture(_ list: DisplayList, _ scale: CGFloat, _ box: CGRect?, clear: Bool) -> CGImage? {
+    private lazy var atlas = Graphics.gpu?.makeAtlas()
+    /// Draw into an immutable IOSurface for Core Animation, with a CG fallback.
+    private func picture(_ list: DisplayList, _ scale: CGFloat, _ box: CGRect?, clear: Bool) -> Any? {
         editor.resources.images = editor.host.images; editor.resources.fontBlobs = editor.host.fontBlobs
+        if let g = Graphics.gpu, let a = atlas {
+            if a.full { atlas = g.makeAtlas() }
+            if let s = Self.note("draw", { PageScene(list, gpu: g, atlas: atlas!, resources: editor.resources, scale: scale, paper: !clear).render(g, box: box ?? CGRect(x: 0, y: 0, width: list.width, height: list.height), into: nil) }) { return s }
+        }
         return CGPageCanvas.snapshot(list, editor.resources, scale: scale, box: box, clear: clear)
     }
     private func build(_ i: Int) -> Page? {
-        guard editor.pages.indices.contains(i), let j = try? editor.host.call("__qoShowBegin", i).toString(), let b = try? JSONDecoder().decode(Begin.self, from: Data(j.utf8)) else { return nil }
+        guard editor.pages.indices.contains(i), let j = try? Self.note("begin", { try editor.host.call("__qoShowBegin", i).toString() }), let b = try? JSONDecoder().decode(Begin.self, from: Data(j.utf8)) else { return nil }
         let size = editor.pages[i], r = min(bounds.width / size.width, bounds.height / size.height), backing = window?.backingScaleFactor ?? 2, scale = r * backing, p = Page(); p.info = b; p.index = i
         let frame = CGRect(x: ((bounds.width - size.width * r) / 2).rounded(), y: ((bounds.height - size.height * r) / 2).rounded(), width: size.width * r, height: size.height * r)
         quiet {
             host.frame = frame; p.root.frame = CGRect(origin: .zero, size: frame.size); p.root.contentsScale = backing; p.root.masksToBounds = true
-            guard b.animated else { p.root.contents = (try? editor.host.printPage(i)).flatMap { picture($0, scale, nil, clear: false) }; return }
-            p.root.contents = (try? DisplayList(editor.host.call("__qoShowBehind"))).flatMap { picture($0, scale, nil, clear: false) }
+            guard b.animated else { p.root.contents = (try? Self.note("page", { try editor.host.printPage(i) })).flatMap { picture($0, scale, nil, clear: false) }; return }
+            p.root.contents = (try? Self.note("behind", { try DisplayList(editor.host.call("__qoShowBehind")) })).flatMap { picture($0, scale, nil, clear: false) }
             for (n, q) in b.layers.enumerated() {
                 let c = Piece(), whole = CGRect(origin: .zero, size: size)
                 // Room around the object for its outline and shadow.
@@ -118,7 +127,7 @@ final class Stage: NSView {
         }
         return p
     }
-    private func draw(_ c: Piece, _ n: Int, _ scale: CGFloat) { c.image.contents = (try? DisplayList(editor.host.call("__qoShowLayer", n))).flatMap { picture($0, scale, c.box, clear: true) } }
+    private func draw(_ c: Piece, _ n: Int, _ scale: CGFloat) { c.image.contents = (try? Self.note("layers", { try DisplayList(editor.host.call("__qoShowLayer", n)) })).flatMap { picture($0, scale, c.box, clear: true) } }
     /// Slide millimetres run downward; layers run upward.
     private func up(_ r: CGRect, _ k: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: r.minX * k, y: (height - r.maxY) * k, width: r.width * k, height: r.height * k) }
 
@@ -139,21 +148,23 @@ final class Stage: NSView {
         shownAt = now(); started = shownAt; frame(finished ? 1e7 : 0)
         // Morph draws each moment from the two slides, over the slide that is coming in.
         if animated, Motion.on || clock != nil, t.type == 9, let from, (try? editor.host.call("__qoMorphBegin", from, i, t.option).toBool()) == true { morph = CALayer(); morph!.frame = p.root.bounds; morph!.zPosition = 20; quiet { p.root.addSublayer(morph!) } }
-        if animated, Motion.on || clock != nil, Theater.kinds.contains(t.type), let old, let a = photo(old.root), let b = photo(p.root) { theater = Theater(t.type, t.option, p.root.bounds.size, old: a, new: b); quiet { theater!.root.zPosition = 30; theater!.show(0); host.addSublayer(theater!.root) } }
+        if animated, Motion.on || clock != nil, Theater.kinds.contains(t.type), let old, let a = Self.note("photo", { photo(old) }), let b = Self.note("photo", { photo(p) }) { theater = Theater(t.type, t.option, p.root.bounds.size, old: a, new: b); quiet { theater!.root.zPosition = 30; theater!.show(0); host.addSublayer(theater!.root) } }
         if animated, Motion.on || clock != nil, t.type != 0, t.type != 11, let old { leaving = old; entering = t; enter(0) } else { old?.root.removeFromSuperlayer(); arrived() }
-        run()
+        fresh = clock == nil; run()
     }
     /// Plays the next effect. False when there is none left, so the show should go to the next slide.
     func next() -> Bool {
         if entering != nil { endEntrance(); return true }
         if finished { return false }
-        let went = (try? editor.host.call("__qoShowNext").toBool()) ?? false; still = 0; run(); return went
+        catchUp(); let went = (try? editor.host.call("__qoShowNext").toBool()) ?? false; still = 0; run(); return went
     }
+    /// While nothing moves the engine is asked only now and then, so its time is behind. An effect must not start in the past.
+    private func catchUp() { guard let p = page, p.info.animated, clock == nil else { return }; if fresh { fresh = false; started = now() }; frame(max(0, (now() - started) * 1000)) }
     /// Whether something under the pointer started effects of its own. `p` is in this view.
     func click(_ p: NSPoint) -> Bool {
         guard entering == nil, let r = page?.root, let l = layer, let size = editor.pages.first, r.bounds.width > 0 else { return false }
         var q = r.convert(p, from: l); if !r.contentsAreFlipped() { q.y = r.bounds.height - q.y }
-        let l2 = r.bounds; let hit = (try? editor.host.call("__qoShowClick", q.x / r.bounds.width * size.width, q.y / r.bounds.height * size.height).toBool()) ?? false
+        catchUp(); let l2 = r.bounds; let hit = (try? editor.host.call("__qoShowClick", q.x / r.bounds.width * size.width, q.y / r.bounds.height * size.height).toBool()) ?? false
         if hit { still = 0; run(); hearClips() }
         if !hit, let c = clips.last(where: { m in let r = CGRect(x: m.media.x, y: m.media.y, width: m.media.w, height: m.media.h); return r.contains(CGPoint(x: q.x / l2.width * size.width, y: q.y / l2.height * size.height)) && !(m.media.hide && !m.media.video) }) { quiet { c.toggle(now()) }; still = 0; run(); return true }
         return hit
@@ -187,10 +198,42 @@ final class Stage: NSView {
         for q in l { if let c = clips.first(where: { $0.media.id == q["id"] }) { quiet { c.order(q["cmd"] ?? "", now()) }; still = 0 } }
     }
     private var morph: CALayer?, theater: Theater?
+    private static let mixer = Graphics.gpu.map { CIContext(mtlCommandQueue: $0.queue, options: [.workingColorSpace: NSNull(), .cacheIntermediates: false]) }
     /// A slide as it stands, as one picture.
-    private func photo(_ l: CALayer) -> CGImage? {
+    private func photo(_ p: Page) -> Any? {
+        let l = p.root, m = l.contentsScale
+        let visible = p.pieces.filter { !$0.move.isHidden && $0.move.opacity > 0.002 }
+        // The immutable background is already a GPU-rendered slide when there are no visible pieces.
+        // Masks and child layers must be preserved; the simple CI composite cannot represent them.
+        let simple = l.mask == nil && (l.sublayers ?? []).count == p.pieces.count && visible.allSatisfy {
+            $0.move.mask == nil && $0.image.mask == nil && ($0.image.sublayers ?? []).isEmpty && $0.image.contents is IOSurface
+        }
+        if simple, let base = l.contents as? IOSurface, visible.isEmpty { return base }
+        if simple, let base = l.contents as? IOSurface, let c = Self.mixer, let s = PageScene.surface(base.width, base.height) {
+            var i = CIImage(ioSurface: unsafeBitCast(base, to: IOSurfaceRef.self), options: [.colorSpace: NSNull()])
+            for q in visible { guard let o = q.image.contents as? IOSurface else { return nil }
+                let t = CGAffineTransform(scaleX: 1 / m, y: 1 / m).concatenating(CGAffineTransform(translationX: q.image.position.x, y: q.image.position.y)).concatenating(q.move.affineTransform()).concatenating(CGAffineTransform(scaleX: m, y: m)); var k = CIImage(ioSurface: unsafeBitCast(o, to: IOSurfaceRef.self), options: [.colorSpace: NSNull()]).transformed(by: t)
+                if q.move.opacity < 0.999 { let a = CGFloat(q.move.opacity); k = k.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: a)]) }; i = k.composited(over: i) }
+            c.render(i, to: unsafeBitCast(s, to: IOSurfaceRef.self), bounds: CGRect(x: 0, y: 0, width: base.width, height: base.height), colorSpace: nil); return s
+        }
         let s = window?.backingScaleFactor ?? (clock == nil ? 2 : 1), w = Int(l.bounds.width * s), h = Int(l.bounds.height * s); guard w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: w, height: h)); c.scaleBy(x: s, y: s); l.render(in: c); return c.makeImage()
+        // Core Animation's CGContext renderer does not reliably draw IOSurface-backed contents.
+        // Temporarily convert only the snapshots that need the fallback; restore before committing.
+        var replacements: [(CALayer, IOSurface, CGImage)] = []
+        for layer in [l] + visible.map(\.image) {
+            guard let surface = layer.contents as? IOSurface else { continue }
+            guard let mixer = Self.mixer else { return nil }
+            let image = CIImage(ioSurface: unsafeBitCast(surface, to: IOSurfaceRef.self), options: [.colorSpace: NSNull()])
+            guard let cg = mixer.createCGImage(image, from: image.extent) else { return nil }
+            replacements.append((layer, surface, cg))
+        }
+        c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: w, height: h)); c.scaleBy(x: s, y: s)
+        quiet {
+            replacements.forEach { $0.0.contents = $0.2 }
+            l.render(in: c)
+            replacements.forEach { $0.0.contents = $0.1 }
+        }
+        return c.makeImage()
     }
     private func sound(_ i: Int) { if let n = (try? editor.host.call("__qoSounds").toArray() as? [String]), n.indices.contains(i), !n[i].isEmpty { Sounds.play(n[i], editor) } }
     private func endEntrance() { guard entering != nil else { return }; entering = nil; if theater != nil { quiet { theater?.root.removeFromSuperlayer() }; theater = nil }; if morph != nil { quiet { morph?.removeFromSuperlayer() }; morph = nil; _ = try? editor.host.call("__qoMorphEnd") }; quiet { leaving?.root.removeFromSuperlayer(); leaving = nil; if let p = page { settle(p.root) } }; arrived() }
@@ -198,10 +241,24 @@ final class Stage: NSView {
 
     // MARK: every frame
     private func run() { guard clock == nil else { return }; if link == nil { link = displayLink(target: self, selector: #selector(tick)); link?.add(to: .main, forMode: .common) }; link?.isPaused = false; link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
+    #if DEBUG
+    /// When each frame was made and how long it took, for checks.
+    static var log: [(at: Double, cost: Double, engine: Double, moving: Bool)] = []
+    static var engineTime = 0.0, parts: [String: Double] = [:]
+    static func note<T>(_ n: String, _ f: () throws -> T) rethrows -> T { let t = CACurrentMediaTime(); defer { parts[n, default: 0] += (CACurrentMediaTime() - t) * 1000 }; return try f() }
+    #else
+    @inline(__always) static func note<T>(_ n: String, _ f: () throws -> T) rethrows -> T { try f() }
+    #endif
     @objc private func tick() {
+        #if DEBUG
+        let t0 = CACurrentMediaTime(); Self.engineTime = 0; defer { if Self.log.count < 10000 { Self.log.append((t0, CACurrentMediaTime() - t0, Self.engineTime, still == 0 || entering != nil)) } }
+        #endif
+        if clock == nil, let l = link { moment = l.targetTimestamp }; defer { moment = nil }
+        // Getting a slide ready takes a moment. Its movement starts with the first frame after that, not somewhere in the middle.
+        if fresh { fresh = false; shownAt = now(); started = shownAt }
         if let t = entering { let q = (now() - shownAt) * 1000 / max(50, t.duration > 0 ? t.duration : 700); if q >= 1 { endEntrance() } else { enter(q) }; return }
         guard let p = page else { return }
-        let ms = (now() - started) * 1000
+        let ms = max(0, (now() - started) * 1000)
         if p.info.animated { frame(ms) } else { still += 1 }; hearClips()
         if clock == nil, let after = p.info.transition.after, !plays, !busy, finished, still > 2, ms >= after { onIdle(); return }
         if plays, still > 20 { if finished { onIdle() } else { _ = next() }; return }
@@ -210,7 +267,13 @@ final class Stage: NSView {
         else if still == 0 { link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
     }
     private func frame(_ ms: Double) {
+        #if DEBUG
+        let t1 = CACurrentMediaTime(); defer { _ = t1 }
+        #endif
         guard let p = page, p.info.animated, let v = try? editor.host.call("__qoShowFrame", ms).toArray() as? [NSNumber] else { return }
+        #if DEBUG
+        Self.engineTime = CACurrentMediaTime() - t1
+        #endif
         let a = v.map(\.doubleValue); if a == last { still += 1; return }; last = a; still = 0
         let size = editor.pages[p.index], k = k
         quiet {
